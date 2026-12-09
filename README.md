@@ -1,89 +1,151 @@
-# VisitFlow – Quản lý khách ra vào
+# 🚪 VisitFlow – Quản lý khách ra vào
 
-Ứng dụng desktop cho Windows với giao diện nhân viên và chế độ kiosk toàn màn hình. VisitFlow lưu dữ liệu trong SQLite và dùng REST API nội bộ để kết nối giao diện với nghiệp vụ. Ứng dụng không cung cấp trang web.
+<p align="center">
+  <strong>Đón tiếp an tâm · Kiểm soát ra vào · Lưu vết rõ ràng</strong><br>
+  Ứng dụng desktop và kiosk Windows số hóa quy trình tiếp đón khách.
+</p>
 
-## Công nghệ
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/Desktop-Windows-0078D4?logo=windows&logoColor=white" alt="Windows desktop">
+  <img src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white" alt="FastAPI">
+  <img src="https://img.shields.io/badge/Database-SQLite-003B57?logo=sqlite&logoColor=white" alt="SQLite">
+  <img src="https://img.shields.io/badge/Auth-JWT-7A3E9D?logo=jsonwebtokens&logoColor=white" alt="JWT">
+</p>
 
-- Python 3.10 trở lên
-- Tkinter cho ứng dụng desktop/kiosk
-- FastAPI và Uvicorn cho REST API nội bộ
-- SQLite cho cơ sở dữ liệu quan hệ
-- JWT và phân quyền theo vai trò
-- QR Code dạng PNG; quét bằng webcam hoặc đầu đọc QR USB hoạt động như bàn phím
+## 📖 Giới thiệu
 
-## Chạy trên Windows
+VisitFlow hỗ trợ lễ tân, bảo vệ và nhân viên chủ trì quản lý hành trình của khách: từ đăng ký lịch hẹn, phê duyệt, cấp QR đến check-in, check-out và tra cứu lịch sử. Giao diện nhân viên và kiosk dùng chung REST API nội bộ; dữ liệu được lưu trong SQLite trên máy chạy API.
 
-1. Cài Python 3.10 trở lên và chọn tùy chọn thêm Python vào `PATH`.
-2. Mở PowerShell tại thư mục VisitFlow.
-3. Chạy ứng dụng nhân viên:
+Đây là ứng dụng desktop, không phải website. Bản mã nguồn phù hợp để học CRUD, REST API, JWT, phân quyền, SQLite, QR Code và xử lý quy trình nghiệp vụ.
 
-   ```powershell
-   .\run.ps1
-   ```
+> VisitFlow là dự án học tập/demo. CSDL và khóa ký JWT được tạo cục bộ khi chạy lần đầu; dữ liệu khách và tài khoản trong máy cá nhân không nằm trong repository.
 
-4. Chạy kiosk toàn màn hình:
+## 🧭 Mục lục
 
-   ```powershell
-   .\run.ps1 -Kiosk
-   ```
+- [Tính năng](#-tính-năng)
+- [Công nghệ](#-công-nghệ)
+- [Cấu trúc dự án](#-cấu-trúc-dự-án)
+- [Cài đặt và chạy trên Windows](#-cài-đặt-và-chạy-trên-windows)
+- [Cơ sở dữ liệu và QR](#-cơ-sở-dữ-liệu-và-qr)
+- [Vai trò](#-vai-trò)
+- [API](#-api)
+- [Chạy API riêng](#-chạy-api-riêng)
+- [Giới hạn hiện tại](#-giới-hạn-hiện-tại)
+- [Tác giả](#-tác-giả)
 
-Lần đầu chạy, script tạo môi trường Python riêng và cài các thư viện trong `requirements.txt`. API chạy ẩn trên máy hiện tại ở `127.0.0.1:8765`. Thoát kiosk bằng phím `Esc`.
+## ✨ Tính năng
 
-Lần đăng nhập đầu tiên hiển thị biểu mẫu khởi tạo tài khoản quản trị. Mật khẩu phải dài ít nhất 10 ký tự. Sau đó quản trị viên tạo các tài khoản lễ tân, nhân viên chủ trì và bảo vệ trong tab **Nhân viên**.
+| Khu vực | Chức năng |
+| --- | --- |
+| Dashboard | Thống kê khách, lịch hẹn, check-in/check-out theo giờ; cảnh báo quá giờ và hoạt động gần đây. |
+| Hồ sơ khách | Tạo, sửa, tìm kiếm khách; lưu thông tin liên hệ và tối đa 4 số cuối giấy tờ. |
+| Lịch hẹn | Tạo lịch, chọn cơ sở và người chủ trì, theo dõi trạng thái và phê duyệt yêu cầu. |
+| QR | Tạo mã theo lượt thăm; quét bằng camera ngay trong ứng dụng, đầu đọc QR USB hoặc nhập mã thủ công. |
+| Check-in/out | Ghi nhận thời điểm và thiết bị, kiểm tra trạng thái lượt khách, hiện thông báo kết quả. |
+| Kiosk | Khách tự gửi yêu cầu đến thăm; nhân viên có thẩm quyền duyệt trước khi cấp QR. |
+| Lịch sử | Tra cứu các sự kiện ra vào và xem chi tiết lượt khách. |
+| Quản trị | Quản lý tài khoản và vai trò; giới hạn tính năng theo quyền. |
+| Xuất dữ liệu | Xuất CSV UTF-8 từ dashboard, lịch hẹn, khách, nhân viên và lịch sử. |
 
-Ở màn **Check-in / Check-out**, chọn chế độ **Camera trực tiếp**, sau đó chọn check-in hoặc check-out ở bảng thao tác bên trái. Hình webcam hiển thị ngay trong ứng dụng; chọn **Dừng quét** để tắt camera. Nếu camera không mở, bật quyền camera cho ứng dụng desktop trong Windows Settings > Privacy & security > Camera và đóng ứng dụng gọi video đang sử dụng camera rồi thử lại. Có thể dùng đầu đọc QR USB hoặc nhập mã thủ công. Timestamps được lưu ở UTC và hiển thị theo múi giờ của máy đang mở ứng dụng.
+## 🧰 Công nghệ
 
-## Cơ sở dữ liệu
+| Thành phần | Công nghệ |
+| --- | --- |
+| Giao diện | Python, Tkinter/ttk |
+| API nội bộ | FastAPI, Uvicorn, REST |
+| Cơ sở dữ liệu | SQLite, migration theo phiên bản schema |
+| Xác thực | JWT và phân quyền theo vai trò |
+| QR | QR Code PNG, OpenCV cho webcam, đầu đọc USB dạng bàn phím |
 
-SQLite được tạo tự động tại `data/visitflow.sqlite3`. Có thể đọc cấu trúc và khóa ngoại trong `visitflow/schema.sql`.
-Lược đồ được đánh phiên bản bằng `PRAGMA user_version`; lần chạy đầu sau khi nâng cấp tự thêm các cột mới, giữ nguyên hồ sơ và lịch sử hiện có. SQLite dùng WAL để ổn định hơn khi API và desktop cùng truy cập.
-Khóa ký JWT được sinh ngẫu nhiên và lưu tại `data/jwt.secret` trong lần chạy đầu. Có thể đặt biến môi trường `VISITFLOW_JWT_SECRET` (tối thiểu 32 byte) để dùng khóa do quản trị viên cấp; `.env.example` chỉ là mẫu tham khảo, `run.ps1` không tự nạp tệp `.env`.
+## 🗂️ Cấu trúc dự án
 
-- `users`: tài khoản nội bộ và vai trò.
-- `guests`: hồ sơ khách, liên hệ và tùy chọn loại giấy tờ cùng 4 số cuối; không lưu toàn bộ số CCCD/hộ chiếu.
-- `sites`: cơ sở tiếp đón.
-- `visit_requests`: lịch hẹn, trạng thái, người chủ trì/người duyệt, số khách và khu vực tiếp đón.
-- `qr_tokens`: mã QR đã băm, thời điểm phát hành và hết hạn.
-- `visit_events`: từng sự kiện check-in/check-out.
-- `audit_logs`: nhật ký các thao tác quan trọng.
+```text
+VisitFlow/
+├── visitflow/
+│   ├── backend.py       # REST API và nghiệp vụ
+│   ├── desktop.py       # Giao diện nhân viên và kiosk
+│   └── schema.sql       # Lược đồ SQLite
+├── data/                # CSDL và khóa cục bộ, tự tạo và được Git bỏ qua
+├── requirements.txt
+├── run.ps1              # Khởi chạy trên Windows
+├── .env.example
+└── README.md
+```
 
-QR chứa chuỗi ngẫu nhiên, không chứa thông tin cá nhân. CSDL chỉ lưu SHA-256 của chuỗi QR. Mã hết hạn hai giờ sau giờ kết thúc dự kiến. Khách đăng ký ở kiosk tạo yêu cầu `pending`; nhân viên chủ trì hoặc lễ tân duyệt trước khi khách được cấp mã QR.
+## 🚀 Cài đặt và chạy trên Windows
 
-## Vai trò
+### Yêu cầu
 
-- **Quản trị:** quản lý tài khoản (tạo, sửa, phân quyền, vô hiệu hóa), khách, lịch hẹn và dashboard.
-- **Lễ tân:** quản lý khách, tạo/duyệt lịch và ghi nhận ra vào.
+- Windows 10/11.
+- Python 3.10 trở lên, có Tkinter và được thêm vào `PATH`.
+- Webcam nếu muốn quét QR trực tiếp; đầu đọc QR USB hoặc nhập mã thủ công là các lựa chọn khác.
+
+### Chạy ứng dụng nhân viên
+
+```powershell
+git clone https://github.com/NguyenVinh68/VisitFlow.git
+cd VisitFlow
+.\run.ps1
+```
+
+Lần chạy đầu, `run.ps1` tạo môi trường Python riêng trong `.venv`, cài các thư viện cần thiết và khởi chạy API nội bộ cùng ứng dụng desktop. API mặc định chỉ lắng nghe trên `127.0.0.1:8765`.
+
+### Chạy kiosk
+
+```powershell
+.\run.ps1 -Kiosk
+```
+
+Kiosk chạy toàn màn hình; nhấn `Esc` để thoát. Lần khởi tạo đầu tiên, VisitFlow hiển thị biểu mẫu tạo tài khoản quản trị. Mật khẩu cần tối thiểu 10 ký tự; quản trị viên có thể tạo thêm lễ tân, nhân viên chủ trì và bảo vệ.
+
+### Dùng camera
+
+Vào **Check-in / Check-out** → **Camera trực tiếp**, chọn check-in hoặc check-out ở cột thao tác bên trái. Hình webcam hiển thị ngay trong khung của ứng dụng. Chọn **Dừng quét** để tắt camera. Nếu camera không mở, kiểm tra quyền camera trong Windows và đóng ứng dụng khác đang sử dụng webcam.
+
+## 🧱 Cơ sở dữ liệu và QR
+
+VisitFlow tạo `data/visitflow.sqlite3` và `data/jwt.secret` khi chạy lần đầu. Lược đồ và khóa ngoại được mô tả trong [`visitflow/schema.sql`](visitflow/schema.sql); các lần nâng cấp schema giữ lại dữ liệu hiện có. SQLite dùng WAL khi API và giao diện cùng truy cập.
+
+| Bảng | Dữ liệu |
+| --- | --- |
+| `users` | Tài khoản, vai trò và trạng thái nhân viên. |
+| `guests` | Hồ sơ khách và thông tin liên hệ. |
+| `sites` | Cơ sở tiếp đón. |
+| `visit_requests` | Lịch hẹn, người chủ trì, mục đích và trạng thái duyệt. |
+| `qr_tokens` | Hash SHA-256 của token QR, thời hạn và lượt thăm liên quan. |
+| `visit_events` | Sự kiện check-in/check-out. |
+| `audit_logs` | Nhật ký thao tác quan trọng. |
+
+QR chứa chuỗi ngẫu nhiên, không nhúng thông tin cá nhân; CSDL lưu hash của mã. Mã QR hết hạn theo thời gian của lịch hẹn. Hồ sơ giấy tờ chỉ giữ loại giấy tờ và tối đa bốn số cuối, không lưu toàn bộ số CCCD/hộ chiếu.
+
+Có thể đặt `VISITFLOW_DB` để đổi đường dẫn CSDL hoặc `VISITFLOW_JWT_SECRET` để cấp khóa JWT riêng dài tối thiểu 32 byte. `.env.example` là tệp tham khảo; `run.ps1` không tự nạp `.env`.
+
+## 🔐 Vai trò
+
+- **Quản trị:** quản lý tài khoản, khách, lịch hẹn và dashboard.
+- **Lễ tân:** quản lý hồ sơ khách, tạo/duyệt lịch và ghi nhận ra vào.
 - **Nhân viên chủ trì:** tạo và xử lý lịch hẹn của mình.
-- **Bảo vệ:** xem lịch và ghi nhận check-in/check-out.
+- **Bảo vệ:** xem lịch và ghi nhận check-in/check-out theo quyền được cấp.
 
-## Dashboard và thao tác nhanh
+## 📡 API
 
-- Màn hình dashboard tự mở rộng theo cửa sổ; nút **Tập trung** thu gọn hai cột phụ để dành thêm diện tích cho bảng khách.
-- Tìm khách theo tên, số điện thoại, người chủ trì, mục đích hoặc cơ sở; lọc theo trạng thái, thời gian, cơ sở và nguồn đăng ký.
-- Chọn một lượt để xem chi tiết, duyệt và tạo QR, từ chối hoặc hủy lịch theo quyền tài khoản. Nhấp đúp hoặc nhấp chuột phải vào dòng để mở thao tác.
-- Dashboard có biểu đồ check-in/check-out theo giờ, hoạt động gần đây, cảnh báo khách quá giờ và yêu cầu chờ duyệt.
-- Bật **Tự làm mới** để cập nhật bảng mỗi phút. Các thẻ thống kê có thể bấm để lọc danh sách tương ứng.
-- Dashboard, lịch hẹn, hồ sơ khách, lịch sử và danh sách nhân viên hỗ trợ xuất CSV UTF-8.
-- Phím tắt: F5 làm mới dashboard, Ctrl+F tìm kiếm, Esc xóa bộ lọc dashboard.
-- Màn đăng nhập mới có trạng thái kết nối API, hướng dẫn khởi tạo quản trị lần đầu và nút hiện/ẩn mật khẩu.
+API không bật trang tài liệu web công khai. Các tuyến chính nằm dưới `/api`:
 
-## API chính
+| Nhóm | Endpoint tiêu biểu |
+| --- | --- |
+| Xác thực | `POST /api/auth/login`, `GET /api/auth/me` |
+| Người dùng | `GET/POST /api/users`, `PUT /api/users/{id}` |
+| Khách | `GET/POST/PUT/DELETE /api/guests` |
+| Lịch hẹn | `GET/POST /api/visits`, `PUT /api/visits/{id}` |
+| Phê duyệt | `POST /api/visits/{id}/approve`, `/reject`, `/cancel` |
+| Ra vào | `POST /api/check-in`, `POST /api/check-out` |
+| Kiosk | `POST /api/kiosk/visits`, `/api/kiosk/check-in`, `/api/kiosk/check-out` |
+| Tra cứu | `GET /api/history`, `GET /api/dashboard` |
 
-API không bật giao diện tài liệu web. Các tuyến nghiệp vụ nằm dưới `/api`:
+Các thao tác nghiệp vụ cần JWT. Kiosk dùng nhóm tuyến `/api/kiosk/*` để gửi yêu cầu và ghi nhận lượt khách theo quy trình.
 
-- `POST /api/auth/login`, `GET /api/auth/me`
-- `GET|POST /api/users`, `PUT /api/users/{id}`
-- `GET|POST|PUT|DELETE /api/guests`
-- `GET|POST /api/visits`
-- `PUT /api/visits/{id}`
-- `POST /api/visits/{id}/approve`, `/reject`, `/cancel`
-- `POST /api/check-in`, `POST /api/check-out`
-- `POST /api/kiosk/visits`, `/api/kiosk/check-in`, `/api/kiosk/check-out`
-- `GET /api/history`, `GET /api/dashboard`
-
-Kiosk dùng các tuyến `/api/kiosk/*` để khách đăng ký và dùng mã QR. Các thao tác quản trị và nhân viên yêu cầu JWT.
-
-## Chạy API riêng để phát triển
+## 🛠️ Chạy API riêng
 
 ```powershell
 python -m venv .venv
@@ -92,10 +154,20 @@ pip install -r requirements.txt
 python -m uvicorn visitflow.backend:app --host 127.0.0.1 --port 8765
 ```
 
-VisitFlow tự tạo khóa ngẫu nhiên trong `data/jwt.secret`. Chỉ đặt `VISITFLOW_JWT_SECRET` khi bạn có khóa riêng, ngẫu nhiên và dài ít nhất 32 byte.
+Trong cửa sổ PowerShell khác, chạy `python -m visitflow.desktop`.
 
-Trong một cửa sổ PowerShell khác, chạy `python -m visitflow.desktop`. Mặc định API chỉ lắng nghe trên `127.0.0.1`. Không đổi sang `0.0.0.0` để dùng thật trên mạng: bản học tập này chưa có TLS, giới hạn tốc độ, hay lớp bảo vệ riêng cho các API kiosk công khai. Triển khai nhiều máy cần reverse proxy có TLS, quy tắc firewall/allowlist, kiểm soát kiosk và đánh giá bảo mật. SQLite chỉ nên nằm trên máy chủ API; không đặt tệp CSDL trên thư mục chia sẻ mạng.
+## ⚠️ Giới hạn hiện tại
 
-## Phạm vi bản học tập
+- Bản demo được thiết kế cho một máy chạy API và SQLite cục bộ; không đặt tệp CSDL trên thư mục mạng.
+- API chỉ nên giữ ở `127.0.0.1`. Để dùng qua mạng cần TLS, reverse proxy, firewall/allowlist và rà soát riêng các tuyến kiosk.
+- Chưa có sao lưu CSDL trong ứng dụng, phân trang cho tập dữ liệu lớn, thông báo tự động cho người chủ trì hoặc đồng bộ với hệ thống kiểm soát cửa.
+- Chưa có bộ kiểm thử tự động cho toàn bộ luồng nghiệp vụ.
+- Repository không chứa CSDL người dùng hay khóa JWT cá nhân. CSDL mới được tạo cục bộ khi khởi chạy.
 
-Bản này bao gồm CRUD, REST API, JWT, phân quyền, QR, quét QR bằng camera, quy trình duyệt, kiosk và lịch sử vào/ra. Đây là bản học tập/demo, chưa có bộ kiểm thử tự động, sao lưu CSDL trong ứng dụng, phân trang dữ liệu lớn, thông báo cho nhân viên chủ trì, quản lý nhiều cơ sở trong giao diện, hay đồng bộ với hệ thống kiểm soát cửa.
+## 👤 Tác giả
+
+**Nguyễn Quang Vinh** · [GitHub](https://github.com/NguyenVinh68)
+
+---
+
+<p align="center"><sub>VisitFlow · Đón tiếp gọn gàng, kiểm soát ra vào rõ ràng.</sub></p>
