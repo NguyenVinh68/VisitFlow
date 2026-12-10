@@ -19,11 +19,16 @@ VisitFlow hỗ trợ lễ tân, bảo vệ và nhân viên chủ trì quản lý
 
 Đây là ứng dụng desktop, không phải website. Bản mã nguồn phù hợp để học CRUD, REST API, JWT, phân quyền, SQLite, QR Code và xử lý quy trình nghiệp vụ.
 
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" alt="Màn hình tổng quan VisitFlow" width="860">
+</p>
+
 > VisitFlow là dự án học tập/demo. CSDL và khóa ký JWT được tạo cục bộ khi chạy lần đầu; dữ liệu khách và tài khoản trong máy cá nhân không nằm trong repository.
 
 ## 🧭 Mục lục
 
 - [Tính năng](#-tính-năng)
+- [Giao diện](#-giao-diện)
 - [Công nghệ](#-công-nghệ)
 - [Cấu trúc dự án](#-cấu-trúc-dự-án)
 - [Cài đặt và chạy trên Windows](#-cài-đặt-và-chạy-trên-windows)
@@ -41,18 +46,35 @@ VisitFlow hỗ trợ lễ tân, bảo vệ và nhân viên chủ trì quản lý
 | Dashboard | Thống kê khách, lịch hẹn, check-in/check-out theo giờ; cảnh báo quá giờ và hoạt động gần đây. |
 | Hồ sơ khách | Tạo, sửa, tìm kiếm khách; lưu thông tin liên hệ và tối đa 4 số cuối giấy tờ. |
 | Lịch hẹn | Tạo lịch, chọn cơ sở và người chủ trì, theo dõi trạng thái và phê duyệt yêu cầu. |
-| QR | Tạo mã theo lượt thăm; quét bằng camera ngay trong ứng dụng, đầu đọc QR USB hoặc nhập mã thủ công. |
-| Check-in/out | Ghi nhận thời điểm và thiết bị, kiểm tra trạng thái lượt khách, hiện thông báo kết quả. |
+| QR | Tạo mã theo lượt thăm; quét bằng camera ngay trong ứng dụng, đầu đọc QR USB hoặc nhập mã thủ công. **Mở lại QR** cấp mã mới khi khách làm mất mã, mã cũ hết hiệu lực ngay. |
+| Check-in/out | Ghi nhận thời điểm và thiết bị, kiểm tra trạng thái lượt khách, hiện kết quả màu xanh/đỏ; dashboard, lịch hẹn và lịch sử tự cập nhật ngay sau mỗi lượt. |
 | Kiosk | Khách tự gửi yêu cầu đến thăm; nhân viên có thẩm quyền duyệt trước khi cấp QR. |
 | Lịch sử | Tra cứu các sự kiện ra vào và xem chi tiết lượt khách. |
 | Quản trị | Quản lý tài khoản và vai trò; giới hạn tính năng theo quyền. |
 | Xuất dữ liệu | Xuất CSV UTF-8 từ dashboard, lịch hẹn, khách, nhân viên và lịch sử. |
 
+## 🎨 Giao diện
+
+Giao diện theo phong cách mềm mại: thẻ, nút, ô nhập và tab đều bo tròn, có bóng đổ nhẹ; tông màu chàm–tím; thanh điều hướng sáng nổi trên nền; màn đăng nhập và kiosk dùng nền chuyển màu. Tkinter không có sẵn bo góc nên các thành phần này được dựng bằng ảnh 9-slice (Pillow) gắn vào theme `ttk`.
+
+| Đăng nhập | Lịch hẹn |
+| --- | --- |
+| <img src="docs/screenshots/login.png" alt="Màn đăng nhập" width="420"> | <img src="docs/screenshots/lich-hen.png" alt="Danh sách lịch hẹn" width="420"> |
+| **Check-in / Check-out** | **Kiosk** |
+| <img src="docs/screenshots/check-in.png" alt="Check-in bằng mã QR" width="420"> | <img src="docs/screenshots/kiosk.png" alt="Kiosk đăng ký khách" width="420"> |
+
+<p align="center">
+  <img src="docs/screenshots/ma-qr.png" alt="Hộp thoại mã QR" width="320"><br>
+  <sub>Hộp thoại mã QR: lưu PNG, sao chép mã dự phòng hoặc mở lại mã mới.</sub>
+</p>
+
+<sub>Ảnh chụp dùng dữ liệu mẫu.</sub>
+
 ## 🧰 Công nghệ
 
 | Thành phần | Công nghệ |
 | --- | --- |
-| Giao diện | Python, Tkinter/ttk |
+| Giao diện | Python, Tkinter/ttk, Pillow (thành phần bo tròn, nền chuyển màu) |
 | API nội bộ | FastAPI, Uvicorn, REST |
 | Cơ sở dữ liệu | SQLite, migration theo phiên bản schema |
 | Xác thực | JWT và phân quyền theo vai trò |
@@ -66,6 +88,7 @@ VisitFlow/
 │   ├── backend.py       # REST API và nghiệp vụ
 │   ├── desktop.py       # Giao diện nhân viên và kiosk
 │   └── schema.sql       # Lược đồ SQLite
+├── docs/screenshots/    # Ảnh chụp giao diện cho README
 ├── data/                # CSDL và khóa cục bộ, tự tạo và được Git bỏ qua
 ├── requirements.txt
 ├── run.ps1              # Khởi chạy trên Windows
@@ -98,6 +121,14 @@ Lần chạy đầu, `run.ps1` tạo môi trường Python riêng trong `.venv`,
 ```
 
 Kiosk chạy toàn màn hình; nhấn `Esc` để thoát. Lần khởi tạo đầu tiên, VisitFlow hiển thị biểu mẫu tạo tài khoản quản trị. Mật khẩu cần tối thiểu 10 ký tự; quản trị viên có thể tạo thêm lễ tân, nhân viên chủ trì và bảo vệ.
+
+### Check-in / Check-out bằng mã
+
+Vào **Check-in / Check-out** → **QR thủ công / đầu đọc**, quét bằng đầu đọc USB hoặc dán mã dự phòng rồi chọn **Xác nhận check-in** / **Xác nhận check-out**. Khách chỉ check-in được từ một giờ trước giờ hẹn; mã đã check-out không dùng lại được.
+
+### Mở lại mã QR
+
+Khi khách làm mất mã, chọn lượt khách rồi bấm **Mở lại QR** (trên trang **Lịch hẹn**, trên dashboard hoặc chuột phải vào dòng). Vì CSDL chỉ lưu hash nên không thể lấy lại mã cũ: hệ thống cấp mã mới và mã cũ hết hiệu lực ngay. Áp dụng cho lịch đã duyệt và khách đang ở trong tòa nhà.
 
 ### Dùng camera
 
@@ -139,6 +170,7 @@ API không bật trang tài liệu web công khai. Các tuyến chính nằm dư
 | Khách | `GET/POST/PUT/DELETE /api/guests` |
 | Lịch hẹn | `GET/POST /api/visits`, `PUT /api/visits/{id}` |
 | Phê duyệt | `POST /api/visits/{id}/approve`, `/reject`, `/cancel` |
+| Cấp lại QR | `POST /api/visits/{id}/reissue-qr` (lịch đã duyệt hoặc khách đang ở trong; vô hiệu mã cũ) |
 | Ra vào | `POST /api/check-in`, `POST /api/check-out` |
 | Kiosk | `POST /api/kiosk/visits`, `/api/kiosk/check-in`, `/api/kiosk/check-out` |
 | Tra cứu | `GET /api/history`, `GET /api/dashboard` |
@@ -162,6 +194,7 @@ Trong cửa sổ PowerShell khác, chạy `python -m visitflow.desktop`.
 - API chỉ nên giữ ở `127.0.0.1`. Để dùng qua mạng cần TLS, reverse proxy, firewall/allowlist và rà soát riêng các tuyến kiosk.
 - Chưa có sao lưu CSDL trong ứng dụng, phân trang cho tập dữ liệu lớn, thông báo tự động cho người chủ trì hoặc đồng bộ với hệ thống kiểm soát cửa.
 - Chưa có bộ kiểm thử tự động cho toàn bộ luồng nghiệp vụ.
+- Ứng dụng chưa bật DPI awareness: khi Windows đặt Scale trên 100%, chữ có thể hơi mờ.
 - Repository không chứa CSDL người dùng hay khóa JWT cá nhân. CSDL mới được tạo cục bộ khi khởi chạy.
 
 ## 👤 Tác giả
