@@ -17,7 +17,7 @@
 
 VisitFlow hỗ trợ lễ tân, bảo vệ và nhân viên chủ trì quản lý hành trình của khách: từ đăng ký lịch hẹn, phê duyệt, cấp QR đến check-in, check-out và tra cứu lịch sử. Giao diện nhân viên và kiosk dùng chung REST API nội bộ; dữ liệu được lưu trong SQLite trên máy chạy API.
 
-Đây là ứng dụng desktop, không phải website. Bản mã nguồn phù hợp để học CRUD, REST API, JWT, phân quyền, SQLite, QR Code và xử lý quy trình nghiệp vụ.
+Trên Windows, khách có thể gửi yêu cầu từ kiosk. Nhân viên duyệt yêu cầu trên màn hình chính trước khi cấp mã QR cho lượt thăm.
 
 <p align="center">
   <img src="docs/screenshots/dashboard.png" alt="Màn hình tổng quan VisitFlow" width="860">
