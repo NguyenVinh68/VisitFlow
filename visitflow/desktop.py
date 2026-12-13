@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import requests
-from PIL import Image, ImageEnhance, ImageFilter, ImageTk
+from PIL import Image, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageTk
 
 
 API_URL = os.environ.get("VISITFLOW_API_URL", "http://127.0.0.1:8765").rstrip("/")
@@ -19,6 +19,287 @@ STATUS_LABELS = {
     "cancelled": "Đã hủy", "checked_in": "Đang ở trong", "checked_out": "Đã rời đi", "expired": "Hết hạn",
 }
 ROLE_LABELS = {"admin": "Quản trị", "receptionist": "Lễ tân", "host": "Nhân viên chủ trì", "security": "Bảo vệ"}
+
+# One palette for the whole app; widgets below use these values.
+C = {
+    "bg": "#F3F4FA", "surface": "#FFFFFF", "surface_alt": "#F8F8FC", "soft": "#EFF0F7",
+    "border": "#E6E7F1", "border_strong": "#D5D7E6",
+    "text": "#1C1B33", "text2": "#3E3D5C", "muted": "#6E6D8A", "subtle": "#A3A3BA",
+    "primary": "#5B4DF5", "primary_hover": "#4C3FE0", "primary_pressed": "#3F33C4",
+    "primary_soft": "#EFEDFF", "primary_disabled": "#BEB8FB", "select": "#E6E3FF",
+    "navy": "#24205A", "navy2": "#2F2A72", "navy3": "#3B3591", "on_navy": "#C9C6F2",
+    "grad1": "#5B4DF5", "grad2": "#9B5CF6", "grad3": "#3B2FB8",
+    "success": "#0F8A5F", "success_soft": "#E3F7EE", "warning": "#B86A0B", "warning_soft": "#FFF3DC",
+    "danger": "#D33A4E", "danger_soft": "#FFEEF0",
+}
+FONT = "Segoe UI"
+RADIUS = 14
+_IMAGES: list = []
+_BG_STYLES: set = set()
+FRAME_INTERIOR = {"Card.TFrame": "white", "Flat.TFrame": "white", "Pill.TFrame": "white", "Field.TFrame": "white",
+                  "FieldFocus.TFrame": "white", "Soft.TFrame": C["surface_alt"], "NavOn.TFrame": C["primary_soft"],
+                  "NavHover.TFrame": C["surface_alt"], "NavOff.TFrame": "white"}
+
+
+def _hex_rgba(color: str, alpha: int = 255):
+    return ImageColor.getrgb(color)[:3] + (alpha,)
+
+
+def round_image(width, height, radius, fill, border=None, border_width=1, shadow=0, shadow_alpha=30, shadow_dy=3):
+    """Anti-aliased rounded rectangle (optionally with a soft drop shadow) as a PIL RGBA image."""
+    ss = 4
+    W, H = width * ss, height * ss
+    image = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if shadow:
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(layer).rounded_rectangle(
+            (shadow * ss, (shadow + shadow_dy) * ss, W - shadow * ss, H - (shadow - shadow_dy) * ss),
+            radius * ss, fill=(40, 34, 110, shadow_alpha))
+        image.alpha_composite(layer.filter(ImageFilter.GaussianBlur(shadow * ss * 0.55)))
+    margin = shadow * ss
+    draw = ImageDraw.Draw(image)
+    box = (margin, margin, W - margin - 1, H - margin - 1)
+    if border:
+        draw.rounded_rectangle(box, radius * ss, fill=_hex_rgba(border))
+        inset = border_width * ss
+        box = (box[0] + inset, box[1] + inset, box[2] - inset, box[3] - inset)
+        draw.rounded_rectangle(box, max(1, (radius - border_width) * ss), fill=_hex_rgba(fill) if isinstance(fill, str) else fill)
+    else:
+        draw.rounded_rectangle(box, radius * ss, fill=_hex_rgba(fill) if isinstance(fill, str) else fill)
+    return image.resize((width, height), Image.LANCZOS)
+
+
+def tk_image(pil_image):
+    photo = ImageTk.PhotoImage(pil_image)
+    _IMAGES.append(photo)
+    return photo
+
+
+def gradient_image(width, height, start=None, end=None, blobs=True):
+    """Diagonal gradient with soft translucent circles, used behind login and kiosk headers."""
+    width, height = max(2, int(width)), max(2, int(height))
+    small = Image.new("RGB", (2, 2))
+    a, b = _hex_rgba(start or C["grad3"])[:3], _hex_rgba(end or C["grad2"])[:3]
+    mid = _hex_rgba(C["grad1"])[:3]
+    small.putdata([a, mid, mid, b])
+    image = small.resize((width, height), Image.BILINEAR).convert("RGBA")
+    if blobs:
+        layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(layer)
+        unit = max(width, height)
+        for fx, fy, fr, alpha in ((0.92, 0.08, 0.30, 38), (0.06, 0.95, 0.24, 30), (0.55, 1.05, 0.16, 22), (0.30, -0.05, 0.10, 26)):
+            cx, cy, r = fx * width, fy * height, fr * unit
+            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, alpha))
+        image.alpha_composite(layer.filter(ImageFilter.GaussianBlur(unit * 0.01)))
+    return image
+
+
+def _element(style, name, base, states=(), border=16, padding=None, sticky="nsew"):
+    args = [tk_image(base)]
+    for state, pil in states:
+        args.append((state, tk_image(pil)))
+    options = {"border": border, "sticky": sticky}
+    if padding is not None:
+        options["padding"] = padding
+    style.element_create(name, "image", args[0], *args[1:], **options)
+
+
+def _fit_corner_background(event):
+    """Rounded images blend their corners with the style background, so match it to the parent's colour."""
+    widget = event.widget
+    try:
+        style_name = widget.cget("style") or widget.winfo_class()
+        parent = widget.nametowidget(widget.winfo_parent())
+        try:
+            parent_bg = parent.cget("bg")
+        except tk.TclError:
+            parent_style = parent.cget("style") or parent.winfo_class()
+            parent_bg = FRAME_INTERIOR.get(parent_style) or ttk.Style(widget).lookup(parent_style, "background") or C["bg"]
+        base = style_name.split(".", 1)[1] if style_name.startswith("bg") else style_name
+        if parent_bg.lower() == C["bg"].lower():
+            target = base
+        else:
+            rgb = widget.winfo_rgb(parent_bg)
+            key = "bg%02x%02x%02x" % (rgb[0] >> 8, rgb[1] >> 8, rgb[2] >> 8)
+            target = f"{key}.{base}"
+            if target not in _BG_STYLES:
+                ttk.Style(widget).configure(target, background=parent_bg)
+                _BG_STYLES.add(target)
+        if target != style_name:
+            widget.configure(style=target)
+    except tk.TclError:
+        pass
+
+
+def apply_theme(root: tk.Tk):
+    style = ttk.Style(root)
+    if "clam" in style.theme_names():
+        style.theme_use("clam")
+    root.option_add("*Font", (FONT, 10))
+    root.option_add("*TCombobox*Listbox.font", (FONT, 10))
+    root.option_add("*TCombobox*Listbox.selectBackground", C["select"])
+    root.option_add("*TCombobox*Listbox.selectForeground", C["text"])
+    root.option_add("*TCombobox*Listbox.borderWidth", 0)
+    root.option_add("*Menu.font", (FONT, 10))
+    root.option_add("*Menu.activeBackground", C["select"])
+    root.option_add("*Menu.activeForeground", C["text"])
+    root.option_add("*Menu.background", "white")
+    root.option_add("*Menu.relief", "flat")
+
+    style.configure(".", font=(FONT, 10), background=C["bg"], foreground=C["text2"],
+                    bordercolor=C["border_strong"], lightcolor=C["border_strong"], darkcolor=C["border_strong"],
+                    troughcolor=C["soft"], focuscolor=C["primary"], selectbackground=C["select"], selectforeground=C["text"])
+    style.configure("TFrame", background=C["bg"])
+    style.configure("Page.TFrame", background=C["bg"])
+    style.configure("TLabel", background=C["bg"], foreground=C["text2"], font=(FONT, 10))
+    style.configure("Title.TLabel", background=C["bg"], font=(FONT, 20, "bold"), foreground=C["text"])
+    style.configure("Muted.TLabel", background=C["bg"], foreground=C["muted"], font=(FONT, 9))
+
+    # Cards: white, rounded, with a soft indigo-tinted shadow.
+    _element(style, "Card.bg", round_image(180, 96, RADIUS, "white", border=C["border"], shadow=7, shadow_alpha=26), border=30)
+    style.layout("Card.TFrame", [("Card.bg", {"sticky": "nsew"})])
+    style.configure("Card.TFrame", background=C["bg"])
+    _element(style, "Flat.bg", round_image(140, 40, 12, "white", border=C["border"]), border=13)
+    style.layout("Flat.TFrame", [("Flat.bg", {"sticky": "nsew"})])
+    _element(style, "Soft.bg", round_image(140, 40, 12, C["surface_alt"], border=C["border"]), border=13)
+    style.layout("Soft.TFrame", [("Soft.bg", {"sticky": "nsew"})])
+    style.configure("Soft.TFrame", background="white")
+    _element(style, "Pill.bg", round_image(64, 42, 16, "white", border=C["border"], shadow=3, shadow_alpha=18), border=20)
+    style.layout("Pill.TFrame", [("Pill.bg", {"sticky": "nsew"})])
+    _element(style, "Field.bg", round_image(80, 24, 9, "white", border=C["border_strong"]), border=10)
+    style.layout("Field.TFrame", [("Field.bg", {"sticky": "nsew"})])
+    _element(style, "FieldFocus.bg", round_image(80, 24, 9, "white", border=C["primary"], border_width=2), border=10)
+    style.layout("FieldFocus.TFrame", [("FieldFocus.bg", {"sticky": "nsew"})])
+    _element(style, "NavOn.bg", round_image(140, 28, 11, C["primary_soft"]), border=12)
+    style.layout("NavOn.TFrame", [("NavOn.bg", {"sticky": "nsew"})])
+    style.configure("NavOn.TFrame", background="white")
+    _element(style, "NavHover.bg", round_image(140, 28, 11, C["surface_alt"]), border=12)
+    style.layout("NavHover.TFrame", [("NavHover.bg", {"sticky": "nsew"})])
+    style.configure("NavHover.TFrame", background="white")
+    _element(style, "NavOff.bg", round_image(140, 28, 11, "white"), border=12)
+    style.layout("NavOff.TFrame", [("NavOff.bg", {"sticky": "nsew"})])
+    style.configure("NavOff.TFrame", background="white")
+
+    # Buttons: rounded, one look per role, image per state.
+    def button(name, fill, hover, pressed, disabled, border=None, hover_border=None, disabled_border=None, radius=10):
+        element = f"{name}.rbg"
+        size = (2 * radius + 22, 2 * radius + 4)
+        _element(style, element, round_image(*size, radius, fill, border=border),
+                 states=[("disabled", round_image(*size, radius, disabled, border=disabled_border or border)),
+                         ("pressed", round_image(*size, radius, pressed, border=hover_border or border)),
+                         ("active", round_image(*size, radius, hover, border=hover_border or border))],
+                 border=radius + 1, padding=(4, 2))
+        style.layout(name, [(element, {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
+
+    style.configure("TButton", font=(FONT, 9, "bold"), padding=(16, 8), foreground=C["text2"], anchor="center", background=C["bg"])
+    style.map("TButton", foreground=[("disabled", C["subtle"]), ("active", C["primary"])],
+              background=[], bordercolor=[], lightcolor=[], darkcolor=[])
+    button("TButton", "white", C["primary_soft"], C["select"], C["surface_alt"], border=C["border_strong"],
+           hover_border="#C9C3FB", disabled_border=C["border"])
+    style.configure("Primary.TButton", foreground="white")
+    style.map("Primary.TButton", foreground=[("disabled", "white")])
+    button("Primary.TButton", C["primary"], C["primary_hover"], C["primary_pressed"], C["primary_disabled"])
+    style.configure("Quiet.TButton", foreground=C["text2"], padding=(12, 7))
+    style.map("Quiet.TButton", foreground=[("disabled", C["subtle"]), ("active", C["primary"])])
+    button("Quiet.TButton", C["soft"], C["primary_soft"], C["select"], C["surface_alt"])
+    style.configure("Danger.TButton", foreground=C["danger"])
+    style.map("Danger.TButton", foreground=[("disabled", "#EBA8B1"), ("active", C["danger"])])
+    button("Danger.TButton", C["danger_soft"], "#FFE0E4", "#FFD2D8", C["surface_alt"])
+    style.configure("Header.TButton", foreground="white", padding=(14, 8))
+    style.map("Header.TButton", foreground=[("active", "white")])
+    button("Header.TButton", "#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF")
+    _element(style, "Header.TButton.rbg2", round_image(46, 28, 12, (255, 255, 255, 46)),
+             states=[("pressed", round_image(46, 28, 12, (255, 255, 255, 30))), ("active", round_image(46, 28, 12, (255, 255, 255, 70)))],
+             border=13)
+    style.layout("Header.TButton", [("Header.TButton.rbg2", {"sticky": "nsew", "children": [
+        ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
+
+    # Chips and segmented filters: fully rounded pills.
+    for name, fill, hover, fg in (("ChipPrimary", C["primary_soft"], C["select"], C["primary"]),
+                                  ("ChipWarning", C["warning_soft"], "#FFE9BF", C["warning"]),
+                                  ("ChipSuccess", C["success_soft"], "#CDEFDF", C["success"])):
+        style.configure(f"{name}.TButton", font=(FONT, 8, "bold"), padding=(12, 5), foreground=fg)
+        style.map(f"{name}.TButton", foreground=[("active", fg)])
+        button(f"{name}.TButton", fill, hover, hover, fill, radius=12)
+    style.configure("Seg.TButton", font=(FONT, 8), padding=(10, 4), foreground=C["muted"])
+    style.map("Seg.TButton", foreground=[("active", C["primary"])])
+    button("Seg.TButton", "white", C["surface_alt"], C["primary_soft"], "white", radius=11)
+    style.configure("Mode.Seg.TButton", font=(FONT, 9, "bold"), padding=(16, 7))
+    style.configure("Mode.SegOn.TButton", font=(FONT, 9, "bold"), padding=(16, 7))
+    style.configure("SegOn.TButton", font=(FONT, 8, "bold"), padding=(10, 4), foreground="white")
+    style.map("SegOn.TButton", foreground=[("active", "white")])
+    button("SegOn.TButton", C["primary"], C["primary_hover"], C["primary_pressed"], C["primary"], radius=11)
+
+    # Inputs: rounded field, indigo ring while focused.
+    field_normal = round_image(64, 24, 9, "white", border=C["border_strong"])
+    field_hover = round_image(64, 24, 9, "white", border=C["subtle"])
+    field_focus = round_image(64, 24, 9, "white", border=C["primary"], border_width=2)
+    field_disabled = round_image(64, 24, 9, C["surface_alt"], border=C["border"])
+    _element(style, "Round.field", field_normal,
+             states=[("disabled", field_disabled), ("focus", field_focus), ("hover", field_hover)], border=10, padding=(10, 6))
+    arrow = Image.new("RGBA", (22, 16), (0, 0, 0, 0))
+    ImageDraw.Draw(arrow).line((6, 6, 11, 11, 16, 6), fill=_hex_rgba(C["muted"]), width=2, joint="curve")
+    arrow_on = Image.new("RGBA", (22, 16), (0, 0, 0, 0))
+    ImageDraw.Draw(arrow_on).line((6, 6, 11, 11, 16, 6), fill=_hex_rgba(C["primary"]), width=2, joint="curve")
+    _element(style, "Round.downarrow", arrow, states=[("active", arrow_on), ("focus", arrow_on)], border=0, sticky="")
+    style.layout("TEntry", [("Round.field", {"sticky": "nswe", "children": [
+        ("Entry.padding", {"sticky": "nswe", "children": [("Entry.textarea", {"sticky": "nswe"})]})]})])
+    style.layout("TCombobox", [("Round.field", {"sticky": "nswe", "children": [
+        ("Round.downarrow", {"side": "right", "sticky": "ns"}),
+        ("Combobox.padding", {"expand": "1", "sticky": "nswe", "children": [("Combobox.textarea", {"sticky": "nswe"})]})]})])
+    style.layout("TSpinbox", [("Round.field", {"side": "top", "sticky": "we", "children": [
+        ("null", {"side": "right", "sticky": "", "children": [
+            ("Spinbox.uparrow", {"side": "top", "sticky": "e"}), ("Spinbox.downarrow", {"side": "bottom", "sticky": "e"})]}),
+        ("Spinbox.padding", {"sticky": "nswe", "children": [("Spinbox.textarea", {"sticky": "nswe"})]})]})])
+    for name in ("TEntry", "TSpinbox", "TCombobox"):
+        style.configure(name, padding=(4, 3), fieldbackground="white", foreground=C["text"], background=C["bg"],
+                        insertcolor=C["primary"], arrowcolor=C["muted"], arrowsize=12,
+                        selectbackground=C["select"], selectforeground=C["text"], bordercolor="white", lightcolor="white", darkcolor="white")
+        style.map(name, foreground=[("disabled", C["subtle"])], selectbackground=[("readonly", "white")],
+                  selectforeground=[("readonly", C["text"])], fieldbackground=[], arrowcolor=[("active", C["primary"])])
+    style.configure("Search.TEntry", padding=(6, 4))
+    style.layout("Search.TEntry", [("Entry.padding", {"sticky": "nswe", "children": [("Entry.textarea", {"sticky": "nswe"})]})])
+    style.configure("TCheckbutton", background="white", foreground=C["text2"], font=(FONT, 9),
+                    indicatorbackground="white", indicatorforeground=C["primary"], indicatormargin=(0, 0, 8, 0))
+    style.map("TCheckbutton", background=[("active", "white")], indicatorbackground=[("selected", C["primary_soft"])])
+
+    # Tables: airy rows, quiet header, soft selection.
+    style.configure("Treeview", rowheight=38, font=(FONT, 9), background="white", fieldbackground="white",
+                    foreground=C["text2"], bordercolor="white", lightcolor="white", darkcolor="white", borderwidth=0)
+    style.configure("Treeview.Heading", font=(FONT, 9, "bold"), background="white", foreground=C["subtle"],
+                    padding=(10, 10), relief="flat", bordercolor=C["border"], lightcolor="white", darkcolor=C["border"])
+    style.map("Treeview.Heading", background=[("active", C["surface_alt"])], foreground=[("active", C["primary"])])
+    style.map("Treeview", background=[("selected", C["select"])], foreground=[("selected", C["primary_pressed"])])
+    style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+
+    # Scrollbars: slim rounded thumb on a white track.
+    thumb = round_image(12, 40, 6, C["border_strong"])
+    thumb_on = round_image(12, 40, 6, C["subtle"])
+    _element(style, "Round.vthumb", thumb, states=[("pressed", thumb_on), ("active", thumb_on)], border=(5, 8), sticky="ns")
+    hthumb, hthumb_on = thumb.rotate(90, expand=True), thumb_on.rotate(90, expand=True)
+    _element(style, "Round.hthumb", hthumb, states=[("pressed", hthumb_on), ("active", hthumb_on)], border=(8, 5), sticky="we")
+    style.layout("Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [("Round.vthumb", {"expand": "1", "sticky": "nswe"})]})])
+    style.layout("Horizontal.TScrollbar", [("Horizontal.Scrollbar.trough", {"sticky": "we", "children": [("Round.hthumb", {"expand": "1", "sticky": "nswe"})]})])
+    for orient in ("Vertical", "Horizontal"):
+        style.configure(f"{orient}.TScrollbar", troughcolor="white", background="white", bordercolor="white",
+                        lightcolor="white", darkcolor="white", gripcount=0, arrowsize=12, relief="flat", borderwidth=2)
+
+    # Tabs: a soft rail with the selected tab lifted as a white pill.
+    _element(style, "Round.tab", round_image(64, 28, 11, C["soft"]),
+             states=[("selected", round_image(64, 28, 11, "white", border=C["border"])),
+                     ("active", round_image(64, 28, 11, C["primary_soft"]))], border=12)
+    style.layout("TNotebook.Tab", [("Round.tab", {"sticky": "nswe", "children": [
+        ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [("Notebook.label", {"side": "top", "sticky": ""})]})]})])
+    style.configure("TNotebook", background=C["bg"], borderwidth=0, tabmargins=(0, 4, 0, 10),
+                    lightcolor=C["bg"], darkcolor=C["bg"], bordercolor=C["bg"])
+    style.layout("TNotebook", [("Notebook.client", {"sticky": "nswe"})])
+    style.configure("TNotebook.Tab", font=(FONT, 10, "bold"), padding=(22, 10), background=C["bg"], foreground=C["muted"])
+    style.map("TNotebook.Tab", foreground=[("selected", C["primary"]), ("active", C["primary_hover"])],
+              background=[], lightcolor=[], expand=[("selected", (0, 0, 0, 0))], padding=[("selected", (22, 10))])
+
+    for widget_class in ("TButton", "TEntry", "TCombobox", "TSpinbox", "TNotebook"):
+        root.bind_class(widget_class, "<Map>", _fit_corner_background, add="+")
 
 
 class ApiError(Exception):
@@ -79,31 +360,67 @@ def show_api_error(exc: Exception):
     messagebox.showerror("VisitFlow", str(exc))
 
 
+def attach_tooltip(widget, text: str):
+    """Small dark tooltip shown while the pointer rests on a widget."""
+    def show(event):
+        hide(event)
+        tip = tk.Toplevel(widget)
+        tip.wm_overrideredirect(True)
+        tip.wm_geometry(f"+{event.x_root + 12}+{event.y_root + 14}")
+        tk.Label(tip, text=text, bg=C["navy"], fg="white", font=(FONT, 8), padx=9, pady=5).pack()
+        widget._visitflow_tooltip = tip
+
+    def hide(_event=None):
+        tip = getattr(widget, "_visitflow_tooltip", None)
+        if tip is not None and tip.winfo_exists():
+            tip.destroy()
+        widget._visitflow_tooltip = None
+
+    widget.bind("<Enter>", show, add="+")
+    widget.bind("<Leave>", hide, add="+")
+
+
+def draw_logo(canvas: tk.Canvas, x: float, y: float, size: float, tile="gradient", glyph="white", accent="#D9D4FF"):
+    """VisitFlow mark: a rounded tile with a door-and-arrow glyph."""
+    if tile:
+        image = gradient_image(size, size, C["grad1"], C["grad2"], blobs=False) if tile == "gradient" else Image.new("RGBA", (int(size), int(size)), tile)
+        mask = round_image(int(size), int(size), int(size * 0.3), "white").getchannel("A")
+        image.putalpha(mask)
+        photo = tk_image(image)
+        canvas.create_image(x, y, image=photo, anchor="nw")
+    s = size / 38
+    canvas.create_rectangle(x + 11 * s, y + 9 * s, x + 23 * s, y + 29 * s, outline=glyph, width=max(2, int(2.2 * s)))
+    canvas.create_line(x + 17 * s, y + 19 * s, x + 30 * s, y + 19 * s, fill=accent, width=max(2, int(2.2 * s)), arrow="last",
+                       arrowshape=(6 * s, 7 * s, 3 * s))
+
+
 def open_form_dialog(parent, title: str, subtitle: str, size: tuple[int, int] = (720, 600)):
     width, height = size
+    height = min(height, parent.winfo_screenheight() - 80)
     win = tk.Toplevel(parent)
     win.title(title)
     win.transient(parent.winfo_toplevel())
-    win.configure(bg="#F3F6FA")
+    win.configure(bg="white")
     win.minsize(width, height)
     win.geometry(f"{width}x{height}")
     win.update_idletasks()
     owner = parent.winfo_toplevel()
     x = owner.winfo_rootx() + max(0, (owner.winfo_width() - width) // 2)
-    y = owner.winfo_rooty() + max(0, (owner.winfo_height() - height) // 2)
+    y = max(0, min(owner.winfo_rooty() + max(0, (owner.winfo_height() - height) // 2), owner.winfo_screenheight() - height - 60))
     win.geometry(f"{width}x{height}+{x}+{y}")
 
-    outer = tk.Frame(win, bg="#F3F6FA", padx=18, pady=18)
+    outer = tk.Frame(win, bg="white")
     outer.pack(fill="both", expand=True)
-    header = tk.Frame(outer, bg="#152D48", padx=20, pady=15)
+    header = tk.Frame(outer, bg="white", padx=28, pady=16)
     header.pack(fill="x")
-    tk.Frame(header, bg="#60A5FA", width=4).pack(side="left", fill="y", padx=(0, 12))
-    title_block = tk.Frame(header, bg="#152D48")
+    tk.Frame(header, bg=C["primary"], width=4).pack(side="left", fill="y", padx=(0, 14))
+    title_block = tk.Frame(header, bg="white")
     title_block.pack(side="left", fill="x", expand=True)
-    tk.Label(title_block, text=title, bg="#152D48", fg="white", font=("Segoe UI", 15, "bold")).pack(anchor="w")
-    tk.Label(title_block, text=subtitle, bg="#152D48", fg="#C5D3E1", font=("Segoe UI", 9), wraplength=width - 100, justify="left").pack(anchor="w", pady=(3, 0))
-    card = tk.Frame(outer, bg="white", padx=20, pady=18, highlightthickness=1, highlightbackground="#E0E6EE")
-    card.pack(fill="both", expand=True, pady=(12, 0))
+    tk.Label(title_block, text=title, bg="white", fg=C["text"], font=(FONT, 16, "bold")).pack(anchor="w")
+    tk.Label(title_block, text=subtitle, bg="white", fg=C["muted"], font=(FONT, 10), wraplength=width - 110, justify="left").pack(anchor="w", pady=(3, 0))
+    tk.Frame(outer, bg=C["border"], height=1).pack(fill="x")
+    card = tk.Frame(outer, bg="white", padx=28, pady=16)
+    card.pack(fill="both", expand=True)
     win.grab_set()
     return win, card
 
@@ -112,13 +429,13 @@ def add_form_field(parent, label: str, widget_factory, *args, required: bool = F
     field = tk.Frame(parent, bg="white")
     label_row = tk.Frame(field, bg="white")
     label_row.pack(fill="x", pady=(0, 5))
-    tk.Label(label_row, text=label, bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(side="left")
+    tk.Label(label_row, text=label, bg="white", fg=C["text2"], font=(FONT, 9, "bold")).pack(side="left")
     if required:
-        tk.Label(label_row, text=" *", bg="white", fg="#D04444", font=("Segoe UI", 9, "bold")).pack(side="left")
+        tk.Label(label_row, text=" *", bg="white", fg=C["danger"], font=("Segoe UI", 9, "bold")).pack(side="left")
     widget = widget_factory(field, *args, **kwargs)
     widget.pack(fill="x")
     tk.Label(
-        field, text=helper, bg="white", fg="#8793A4", font=("Segoe UI", 8),
+        field, text=helper, bg="white", fg=C["subtle"], font=("Segoe UI", 8),
         wraplength=340, justify="left", anchor="nw", height=2
     ).pack(anchor="w", fill="x", pady=(4, 0))
     return field, widget
@@ -136,7 +453,7 @@ class VisitFlowApp:
             self.root.state("zoomed")
         except tk.TclError:
             pass
-        self.root.configure(bg="#f3f6fb")
+        self.root.configure(bg=C["bg"])
         self.show_auth()
 
     def clear(self):
@@ -147,69 +464,63 @@ class VisitFlowApp:
         self.clear()
         for shortcut in ("<F5>", "<Control-f>", "<Escape>"):
             self.root.unbind(shortcut)
-        outer = tk.Frame(self.root, bg="#EEF2F8")
-        outer.pack(fill="both", expand=True)
-        card = tk.Frame(outer, bg="white", highlightthickness=1, highlightbackground="#DCE4EE")
-        card.place(relx=0.5, rely=0.48, anchor="center", width=1120, height=650)
-        card.pack_propagate(False)
+        backdrop = tk.Canvas(self.root, highlightthickness=0, bd=0, bg=C["grad1"])
+        backdrop.pack(fill="both", expand=True)
+        form = tk.Frame(backdrop, bg="white")
+        self._auth_backdrop = backdrop
 
-        welcome = tk.Frame(card, bg="#112A46", width=420)
-        welcome.pack(side="left", fill="y")
-        welcome.pack_propagate(False)
-        tk.Frame(welcome, bg="#2F6FED", height=4).pack(fill="x")
-        brand = tk.Frame(welcome, bg="#112A46", padx=34, pady=26)
-        brand.pack(fill="x")
-        tk.Label(brand, text="V", bg="#E7EFFF", fg="#3159B7", font=("Segoe UI", 15, "bold"), width=3, height=2).pack(side="left", padx=(0, 11))
-        brand_text = tk.Frame(brand, bg="#112A46")
-        brand_text.pack(side="left")
-        tk.Label(brand_text, text="VISITFLOW", bg="#112A46", fg="white", font=("Segoe UI", 15, "bold")).pack(anchor="w")
-        tk.Label(brand_text, text="VISITOR MANAGEMENT", bg="#112A46", fg="#A7BED8", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(3, 0))
-        tk.Label(welcome, text="Đón tiếp an tâm.\nRa vào kiểm soát.", bg="#112A46", fg="white", font=("Segoe UI", 24, "bold"), justify="left").pack(anchor="w", padx=34, pady=(15, 9))
-        tk.Label(welcome, text="Một điểm chạm cho toàn bộ hành trình khách đến doanh nghiệp của bạn.", bg="#112A46", fg="#B8C8D9", font=("Segoe UI", 10), justify="left", wraplength=342).pack(anchor="w", padx=34)
+        def render(_event=None):
+            width, height = max(backdrop.winfo_width(), 900), max(backdrop.winfo_height(), 560)
+            card_w, card_h = 470, min(610, height - 60)
+            card_x = max(int(width * 0.54), width - card_w - 120)
+            card_y = (height - card_h) // 2
+            scene = gradient_image(width, height)
+            shadow = 16
+            scene.alpha_composite(round_image(card_w + 2 * shadow, card_h + 2 * shadow, 24, "white", shadow=shadow, shadow_alpha=90, shadow_dy=8),
+                                  (card_x - shadow, card_y - shadow))
+            left = 72
+            scene.alpha_composite(round_image(46, 46, 13, "white"), (left, 56))
+            glass_top = card_y + card_h - 150
+            scene.alpha_composite(round_image(330, 128, 20, (255, 255, 255, 34), border=None), (left, glass_top))
+            for index in range(3):
+                scene.alpha_composite(round_image(26, 26, 13, (255, 255, 255, 48)), (left, 316 + index * 40))
+            backdrop._scene = tk_image(scene)
+            backdrop.delete("all")
+            backdrop.create_image(0, 0, image=backdrop._scene, anchor="nw")
+            draw_logo(backdrop, left + 4, 60, 38, tile=None, glyph=C["primary"], accent=C["grad2"])
+            backdrop.create_text(left + 60, 66, text="VisitFlow", fill="white", font=(FONT, 16, "bold"), anchor="nw")
+            backdrop.create_text(left + 60, 92, text="Visitor management", fill=C["on_navy"], font=(FONT, 9), anchor="nw")
+            backdrop.create_text(left, 150, text="Đón tiếp an tâm.\nRa vào kiểm soát.", fill="white", font=(FONT, 28, "bold"), anchor="nw")
+            backdrop.create_text(left, 262, text="Một điểm chạm cho toàn bộ hành trình khách\nđến doanh nghiệp của bạn.",
+                                 fill=C["on_navy"], font=(FONT, 11), anchor="nw")
+            for index, text in enumerate(("Phê duyệt lịch hẹn nhanh", "Mã QR riêng cho từng lượt", "Nhật ký ra vào rõ ràng")):
+                y = 316 + index * 40 + 13
+                backdrop.create_text(left + 13, y, text="✓", fill="white", font=(FONT, 9, "bold"))
+                backdrop.create_text(left + 40, y, text=text, fill="white", font=(FONT, 11), anchor="w")
+            backdrop.create_text(left + 22, glass_top + 22, text="VISITOR PASS", fill="white", font=(FONT, 8, "bold"), anchor="nw")
+            backdrop.create_text(left + 22, glass_top + 46, text="Khách: Nguyễn An", fill="white", font=(FONT, 13, "bold"), anchor="nw")
+            backdrop.create_text(left + 22, glass_top + 74, text="Tầng 5 · 14:30 – 15:30", fill=C["on_navy"], font=(FONT, 9), anchor="nw")
+            for col, row in ((0, 0), (2, 0), (1, 1), (0, 2), (2, 2), (3, 1), (3, 3), (1, 3)):
+                x0, y0 = left + 250 + col * 13, glass_top + 30 + row * 13
+                backdrop.create_rectangle(x0, y0, x0 + 10, y0 + 10, fill="white", outline="")
+            form.place(x=card_x + 44, y=card_y + 38, width=card_w - 88, height=card_h - 76)
 
-        art = tk.Canvas(welcome, width=350, height=205, bg="#183954", highlightthickness=0)
-        art.pack(padx=34, pady=(21, 17), fill="x")
-        art.create_rectangle(0, 151, 350, 205, fill="#1E4863", outline="")
-        art.create_rectangle(32, 56, 133, 151, fill="#54758E", outline="")
-        art.create_rectangle(45, 70, 64, 90, fill="#B8D6EA", outline="")
-        art.create_rectangle(77, 70, 96, 90, fill="#B8D6EA", outline="")
-        art.create_rectangle(45, 103, 64, 123, fill="#B8D6EA", outline="")
-        art.create_rectangle(77, 103, 96, 123, fill="#B8D6EA", outline="")
-        art.create_rectangle(153, 35, 242, 151, fill="#7894A8", outline="")
-        art.create_rectangle(167, 52, 185, 72, fill="#D4E4F0", outline="")
-        art.create_rectangle(197, 52, 215, 72, fill="#D4E4F0", outline="")
-        art.create_rectangle(167, 87, 185, 107, fill="#D4E4F0", outline="")
-        art.create_rectangle(197, 87, 215, 107, fill="#D4E4F0", outline="")
-        art.create_rectangle(258, 85, 326, 160, fill="white", outline="")
-        art.create_text(292, 97, text="VISITOR PASS", fill="#38536E", font=("Segoe UI", 7, "bold"))
-        art.create_rectangle(275, 109, 309, 143, fill="#EEF3FA", outline="")
-        for x, y, size in ((278,112,8),(290,112,5),(300,112,8),(278,124,5),(287,123,9),(300,125,5),(278,134,8),(291,134,5),(300,133,9)):
-            art.create_rectangle(x, y, x+size, y+size, fill="#3159B7", outline="")
-        art.create_oval(107, 112, 127, 132, fill="#E9BCA1", outline="")
-        art.create_rectangle(111, 132, 124, 160, fill="#2F6FED", outline="")
-        art.create_line(116, 158, 110, 174, fill="#D8E2EE", width=4)
-        art.create_line(120, 158, 127, 174, fill="#D8E2EE", width=4)
-        features = tk.Frame(welcome, bg="#112A46", padx=34)
-        features.pack(fill="x")
-        for text in ("✓  Phê duyệt lịch hẹn nhanh", "✓  Mã QR riêng cho từng lượt", "✓  Nhật ký ra vào rõ ràng"):
-            tk.Label(features, text=text, bg="#112A46", fg="#D6E2EE", font=("Segoe UI", 9), anchor="w").pack(fill="x", pady=3)
-
-        form = tk.Frame(card, bg="white", padx=58, pady=48)
-        form.pack(side="left", fill="both", expand=True)
-        tk.Label(form, text="CỔNG ĐIỀU HÀNH VISITFLOW", bg="white", fg="#3159B7", font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        tk.Label(form, text="Chào mừng trở lại", bg="white", fg="#16263C", font=("Segoe UI", 24, "bold")).pack(anchor="w", pady=(7, 4))
-        tk.Label(form, text="Đăng nhập để quản lý khách, lịch hẹn và hoạt động ra vào.", bg="white", fg="#77869A", font=("Segoe UI", 9), wraplength=510, justify="left").pack(anchor="w", pady=(0, 20))
+        backdrop.bind("<Configure>", render)
+        form.after_idle(render)
+        tk.Label(form, text="CỔNG ĐIỀU HÀNH", bg="white", fg=C["primary"], font=(FONT, 8, "bold")).pack(anchor="w")
+        tk.Label(form, text="Chào mừng trở lại", bg="white", fg=C["text"], font=(FONT, 22, "bold")).pack(anchor="w", pady=(6, 4))
+        tk.Label(form, text="Đăng nhập để quản lý khách, lịch hẹn và hoạt động ra vào.", bg="white", fg=C["muted"], font=(FONT, 10), wraplength=370, justify="left").pack(anchor="w", pady=(0, 14))
 
         try:
             setup = self.api.get("/api/setup/status")
         except ApiError as exc:
-            tk.Label(form, text="API CHƯA SẴN SÀNG", bg="#FFF0EE", fg="#B42318", font=("Segoe UI", 9, "bold"), padx=10, pady=8).pack(anchor="w")
-            tk.Label(form, text=str(exc), bg="white", fg="#526174", wraplength=490, justify="left").pack(anchor="w", pady=10)
+            tk.Label(form, text="API CHƯA SẴN SÀNG", bg=C["danger_soft"], fg=C["danger"], font=("Segoe UI", 9, "bold"), padx=10, pady=8).pack(anchor="w")
+            tk.Label(form, text=str(exc), bg="white", fg=C["muted"], wraplength=370, justify="left").pack(anchor="w", pady=10)
             ttk.Button(form, text="Thử kết nối lại", command=self.show_auth, style="Primary.TButton").pack(anchor="w", pady=(6, 0), ipady=5)
             return
 
         if setup.get("needs_admin"):
-            tk.Label(form, text="Thiết lập lần đầu", bg="#FFF6DF", fg="#815500", font=("Segoe UI", 8, "bold"), padx=9, pady=5).pack(anchor="w", pady=(0, 4))
+            tk.Label(form, text="Thiết lập lần đầu", bg=C["warning_soft"], fg=C["warning"], font=("Segoe UI", 8, "bold"), padx=9, pady=5).pack(anchor="w", pady=(0, 4))
             self._auth_field(form, "Tên đăng nhập", "username")
             self._auth_field(form, "Họ tên quản trị viên", "full_name")
             self._auth_field(form, "Mật khẩu (ít nhất 10 ký tự)", "password", True)
@@ -218,31 +529,33 @@ class VisitFlowApp:
         else:
             self._auth_field(form, "Tên đăng nhập", "username")
             self._auth_field(form, "Mật khẩu", "password", True)
-            self.auth_feedback = tk.Label(form, text="", bg="white", fg="#B42318", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=500)
+            self.auth_feedback = tk.Label(form, text="", bg="white", fg=C["danger"], font=("Segoe UI", 9), anchor="w", justify="left", wraplength=370)
             self.auth_feedback.pack(fill="x", pady=(10, 0))
             action = ttk.Button(form, text="Đăng nhập hệ thống  →", command=self.login, style="Primary.TButton")
             action.pack(fill="x", pady=(13, 0), ipady=8)
             self.root.bind("<Return>", lambda _event: self.login())
             self.auth_username.focus_set()
-        tk.Frame(form, bg="#E8EDF3", height=1).pack(fill="x", pady=(26, 13))
+        tk.Frame(form, bg=C["border"], height=1).pack(fill="x", pady=(26, 13))
         security = tk.Frame(form, bg="white")
         security.pack(fill="x")
-        tk.Label(security, text="●  KẾT NỐI NỘI BỘ", bg="white", fg="#14816B", font=("Segoe UI", 8, "bold")).pack(side="left")
-        tk.Label(security, text="Dữ liệu lưu trong SQLite", bg="white", fg="#8995A4", font=("Segoe UI", 8)).pack(side="right")
-        tk.Label(form, text="Tài khoản truy cập do quản trị viên cấp. Nếu gặp sự cố, liên hệ bộ phận IT.", bg="white", fg="#9AA4B1", font=("Segoe UI", 8), wraplength=500, justify="left").pack(anchor="w", pady=(12, 0))
+        tk.Label(security, text="●  Kết nối nội bộ", bg="white", fg=C["success"], font=(FONT, 9, "bold")).pack(side="left")
+        tk.Label(security, text="Dữ liệu lưu trong SQLite", bg="white", fg=C["subtle"], font=("Segoe UI", 8)).pack(side="right")
+        tk.Label(form, text="Tài khoản truy cập do quản trị viên cấp. Nếu gặp sự cố, liên hệ bộ phận IT.", bg="white", fg=C["subtle"], font=("Segoe UI", 8), wraplength=370, justify="left").pack(anchor="w", pady=(12, 0))
 
     def _auth_field(self, parent, label, key, secret=False):
-        tk.Label(parent, text=label, bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(9, 5))
-        field = tk.Frame(parent, bg="white", highlightthickness=1, highlightbackground="#D6DEE8")
+        tk.Label(parent, text=label, bg="white", fg=C["text2"], font=(FONT, 9, "bold")).pack(anchor="w", pady=(10, 6))
+        field = ttk.Frame(parent, style="Field.TFrame", padding=(4, 3))
         field.pack(fill="x")
-        entry = ttk.Entry(field, show="●" if secret else "", style="Search.TEntry")
+        entry = tk.Entry(field, show="●" if secret else "", relief="flat", bd=0, bg="white", fg=C["text"], insertbackground=C["primary"], font=(FONT, 11))
         entry.pack(side="left", fill="x", expand=True, padx=(10, 3), ipady=7)
+        entry.bind("<FocusIn>", lambda _event: field.configure(style="FieldFocus.TFrame"), add="+")
+        entry.bind("<FocusOut>", lambda _event: field.configure(style="Field.TFrame"), add="+")
         if secret:
             def toggle_password():
                 hidden = bool(entry.cget("show"))
                 entry.configure(show="" if hidden else "●")
                 reveal.configure(text="Ẩn" if hidden else "Hiện")
-            reveal = tk.Button(field, text="Hiện", command=toggle_password, relief="flat", borderwidth=0, bg="white", fg="#50647D", activebackground="white", font=("Segoe UI", 8, "bold"), cursor="hand2", padx=10)
+            reveal = tk.Button(field, text="Hiện", command=toggle_password, relief="flat", borderwidth=0, bg="white", fg=C["muted"], activebackground="white", font=(FONT, 9, "bold"), cursor="hand2", padx=12)
             reveal.pack(side="right")
         setattr(self, f"auth_{key}", entry)
 
@@ -271,7 +584,7 @@ class VisitFlowApp:
         except ApiError as exc:
             feedback = getattr(self, "auth_feedback", None)
             if feedback is not None and feedback.winfo_exists():
-                feedback.configure(text=str(exc), fg="#B42318")
+                feedback.configure(text=str(exc), fg=C["danger"])
             else:
                 show_api_error(exc)
             return
@@ -287,116 +600,160 @@ class VisitFlowApp:
 
     def show_main(self):
         self.clear()
-        self.root.configure(bg="#F3F6FA")
-        header = tk.Frame(self.root, bg="white", height=76, padx=22, pady=10, highlightthickness=1, highlightbackground="#E4EAF1")
-        header.pack(fill="x")
-        header.pack_propagate(False)
-        header.grid_columnconfigure(1, weight=1)
+        self.root.configure(bg=C["bg"])
+        self.root.minsize(1240, 720)
 
-        brand = tk.Frame(header, bg="white")
-        brand.grid(row=0, column=0, sticky="w", padx=(0, 28))
-        tk.Label(brand, text="V", bg="#EAF3FF", fg="#2453B2", font=("Segoe UI", 16, "bold"), width=2, height=1).pack(side="left", padx=(0, 11), ipady=4)
+        # Left: floating white navigation card with brand, pages and the signed-in user.
+        sidebar_host = tk.Frame(self.root, bg=C["bg"], width=236)
+        sidebar_host.pack(side="left", fill="y")
+        sidebar_host.pack_propagate(False)
+        sidebar = make_card(sidebar_host, padx=8, pady=10)
+        sidebar.pack(fill="both", expand=True, padx=(10, 0), pady=10)
+        brand = tk.Frame(sidebar, bg="white", padx=8, pady=6)
+        brand.pack(fill="x")
+        logo = tk.Canvas(brand, width=38, height=38, bg="white", highlightthickness=0)
+        logo.pack(side="left", padx=(0, 11))
+        draw_logo(logo, 0, 0, 38)
         brand_text = tk.Frame(brand, bg="white")
         brand_text.pack(side="left")
-        tk.Label(brand_text, text="HỆ THỐNG QUẢN LÝ KHÁCH RA VÀO", bg="white", fg="#13233A", font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        tk.Label(brand_text, text="Tòa nhà văn phòng & Doanh nghiệp", bg="white", fg="#738196", font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+        tk.Label(brand_text, text="VisitFlow", bg="white", fg=C["text"], font=(FONT, 14, "bold")).pack(anchor="w")
+        tk.Label(brand_text, text="Quản lý khách ra vào", bg="white", fg=C["muted"], font=(FONT, 8)).pack(anchor="w")
+        tk.Label(sidebar, text="Menu", bg="white", fg=C["subtle"], font=(FONT, 8, "bold"), anchor="w").pack(fill="x", padx=12, pady=(18, 6))
+        nav = tk.Frame(sidebar, bg="white")
+        nav.pack(fill="x")
 
-        search_area = tk.Frame(header, bg="white")
-        search_area.grid(row=0, column=1, sticky="ew", padx=(0, 20))
-        search_area.grid_columnconfigure(0, weight=1)
-        search_line = tk.Frame(search_area, bg="#FFFFFF", highlightthickness=1, highlightbackground="#D5DDE8")
-        search_line.grid(row=0, column=0, sticky="ew")
-        tk.Label(search_line, text="⌕", bg="white", fg="#728198", font=("Segoe UI Symbol", 15)).pack(side="left", padx=(10, 5))
+        account = make_card(sidebar, padx=8, pady=7, style="Soft.TFrame")
+        account.pack(side="bottom", fill="x")
+        name_parts = self.user["full_name"].split()
+        initials = (name_parts[0][0] + (name_parts[-1][0] if len(name_parts) > 1 else "")).upper() if name_parts else "VF"
+        avatar = tk.Canvas(account, width=36, height=36, bg=C["surface_alt"], highlightthickness=0)
+        avatar.pack(side="left", padx=(0, 10))
+        mask = Image.new("L", (144, 144), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, 143, 143), fill=255)
+        circle = gradient_image(36, 36, C["grad1"], C["grad2"], blobs=False)
+        circle.putalpha(mask.resize((36, 36), Image.LANCZOS))
+        avatar_img = tk_image(circle)
+        avatar.create_image(18, 18, image=avatar_img)
+        avatar.create_text(18, 18, text=initials, fill="white", font=(FONT, 10, "bold"))
+        who = tk.Frame(account, bg=C["surface_alt"])
+        who.pack(side="left", fill="x", expand=True)
+        tk.Label(who, text=self.user["full_name"], bg=C["surface_alt"], fg=C["text"], font=(FONT, 9, "bold"), anchor="w").pack(fill="x")
+        tk.Label(who, text=ROLE_LABELS.get(self.user["role"], self.user["role"]), bg=C["surface_alt"], fg=C["muted"], font=(FONT, 8), anchor="w").pack(fill="x")
+        logout = tk.Button(account, text="⏻", command=self.logout, relief="flat", borderwidth=0, bg=C["surface_alt"], fg=C["muted"],
+                           activebackground=C["surface_alt"], activeforeground=C["danger"], font=("Segoe UI Symbol", 12), cursor="hand2", padx=4)
+        logout.pack(side="right")
+        attach_tooltip(logout, "Đăng xuất")
+
+        # Right: header floating on the page background.
+        main = tk.Frame(self.root, bg=C["bg"])
+        main.pack(side="left", fill="both", expand=True)
+        header = tk.Frame(main, bg=C["bg"], height=70, padx=16)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+        header.grid_columnconfigure(0, weight=1)
+        header.grid_rowconfigure(0, weight=1)
+
+        search_area = tk.Frame(header, bg=C["bg"])
+        search_area.grid(row=0, column=0, sticky="w")
+        search_line = ttk.Frame(search_area, style="Pill.TFrame", padding=(12, 5))
+        search_line.pack(side="left")
+        tk.Label(search_line, text="⌕", bg="white", fg=C["muted"], font=("Segoe UI Symbol", 13)).pack(side="left", padx=(4, 2))
         self.search_var = tk.StringVar()
-        search_entry = ttk.Entry(search_line, textvariable=self.search_var, style="Search.TEntry")
-        search_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 8))
-        tk.Button(search_line, text="×", command=lambda: self.search_var.set(""), relief="flat", borderwidth=0, bg="white", fg="#8A96A5", activebackground="white", font=("Segoe UI", 13), cursor="hand2", padx=8).pack(side="right")
+        search_entry = tk.Entry(search_line, textvariable=self.search_var, relief="flat", bd=0, bg="white", fg=C["text"],
+                                insertbackground=C["primary"], font=(FONT, 10), width=32)
+        search_entry.pack(side="left", ipady=6, padx=(4, 4))
+        placeholder = tk.Label(search_line, text="Tìm khách, SĐT, người đón…  Ctrl+F", bg="white", fg=C["subtle"], font=(FONT, 9))
+        def sync_placeholder(*_args):
+            if self.search_var.get():
+                placeholder.place_forget()
+            else:
+                placeholder.place(in_=search_entry, x=2, rely=0.5, anchor="w")
+        placeholder.bind("<Button-1>", lambda _event: search_entry.focus_set())
+        self.search_var.trace_add("write", sync_placeholder)
+        search_line.after_idle(sync_placeholder)
+        tk.Button(search_line, text="×", command=lambda: self.search_var.set(""), relief="flat", borderwidth=0, bg="white", fg=C["subtle"],
+                  activebackground="white", font=(FONT, 12), cursor="hand2", padx=6).pack(side="right")
         self.search_var.trace_add("write", lambda *_args: getattr(self, "dashboard_tab", None) and self.dashboard_tab.refresh_table())
-        quick = tk.Frame(search_area, bg="white")
-        quick.grid(row=1, column=0, sticky="w", pady=(5, 0))
+        quick = tk.Frame(search_area, bg=C["bg"])
+        quick.pack(side="left", padx=(12, 0))
         self.header_filters = {}
-        for label, key, fg, bg in (("Hôm nay", "today", "#2453B2", "#EAF0FF"), ("Chờ duyệt", "pending", "#975A00", "#FFF2CE"), ("Đang ở trong", "inside", "#087253", "#DDF7ED")):
-            chip = tk.Button(quick, text=label, relief="flat", borderwidth=0, bg=bg, fg=fg, activebackground=bg,
-                             font=("Segoe UI", 8, "bold"), padx=9, pady=2, cursor="hand2",
-                             command=lambda value=key: getattr(self, "dashboard_tab", None) and self.dashboard_tab.set_filter(value))
+        for label, key, chip_style in (("Hôm nay", "today", "ChipPrimary.TButton"), ("Chờ duyệt", "pending", "ChipWarning.TButton"), ("Đang ở trong", "inside", "ChipSuccess.TButton")):
+            chip = ttk.Button(quick, text=label, style=chip_style, cursor="hand2",
+                              command=lambda value=key: getattr(self, "dashboard_tab", None) and self.dashboard_tab.set_filter(value))
             chip.pack(side="left", padx=(0, 6))
             self.header_filters[key] = chip
 
-        utility = tk.Frame(header, bg="white")
-        utility.grid(row=0, column=2, sticky="e")
-        self.api_status = tk.Label(utility, text="●", bg="white", fg="#119778", font=("Segoe UI", 11, "bold"))
-        self.api_status.pack(side="left", padx=(0, 12))
+        utility = tk.Frame(header, bg=C["bg"])
+        utility.grid(row=0, column=1, sticky="e")
+        status_pill = ttk.Frame(utility, style="Pill.TFrame", padding=(14, 9))
+        status_pill.pack(side="left", padx=(0, 8))
+        self.api_status = tk.Label(status_pill, text="●", bg="white", fg="#10B981", font=(FONT, 9, "bold"))
+        self.api_status.pack(side="left", padx=(0, 5))
+        tk.Label(status_pill, text="API nội bộ", bg="white", fg=C["text2"], font=(FONT, 8, "bold")).pack(side="left")
         pending = getattr(self, "dashboard_tab", None)
         pending_count = pending.last_data.get("pending", 0) if pending else 0
-        notice = tk.Button(utility, text=f"🔔  {pending_count}", command=lambda: getattr(self, "dashboard_tab", None) and self.dashboard_tab.set_filter("pending"),
-                           bg="white", fg="#526174", activebackground="#F1F5F9", relief="flat", font=("Segoe UI Symbol", 11), cursor="hand2")
-        notice.pack(side="left", padx=(0, 12))
+        bell = ttk.Frame(utility, style="Pill.TFrame", padding=(8, 4))
+        bell.pack(side="left", padx=(0, 8))
+        notice = tk.Button(bell, text=f"🔔  {pending_count}", command=lambda: getattr(self, "dashboard_tab", None) and self.dashboard_tab.set_filter("pending"),
+                           bg="white", fg=C["text2"], activebackground="white", activeforeground=C["primary"], relief="flat", borderwidth=0,
+                           font=("Segoe UI Symbol", 10), cursor="hand2", padx=6)
+        notice.pack()
+        attach_tooltip(notice, "Yêu cầu đang chờ duyệt")
         self.root.pending_button = notice
-        tk.Frame(utility, bg="#E4EAF1", width=1, height=30).pack(side="left", padx=(0, 12))
-        self.clock_label = tk.Label(utility, text="", bg="white", fg="#344054", font=("Segoe UI", 9))
-        self.clock_label.pack(side="left", padx=(0, 14))
-        tk.Frame(utility, bg="#E4EAF1", width=1, height=30).pack(side="left", padx=(0, 12))
-        initials = "".join(part[0] for part in self.user["full_name"].split()[:2]).upper() or "VF"
-        tk.Label(utility, text=initials, bg="#E8EEF5", fg="#34506E", font=("Segoe UI", 9, "bold"), width=3, height=2).pack(side="left", padx=(0, 8))
-        profile = tk.Frame(utility, bg="white")
-        profile.pack(side="left", padx=(0, 10))
-        tk.Label(profile, text=self.user["full_name"], bg="white", fg="#203047", font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        tk.Label(profile, text=ROLE_LABELS.get(self.user["role"], self.user["role"]), bg="white", fg="#7A8798", font=("Segoe UI", 8)).pack(anchor="w")
-        ttk.Button(utility, text="↪", command=self.logout, style="Quiet.TButton", width=3).pack(side="left")
+        clock = ttk.Frame(utility, style="Pill.TFrame", padding=(14, 9))
+        clock.pack(side="left")
+        self.clock_label = tk.Label(clock, text="", bg="white", fg=C["text2"], font=(FONT, 9, "bold"))
+        self.clock_label.pack(side="left")
         self.root.api_status_label = self.api_status
 
-        body = tk.Frame(self.root, bg="#F3F6FA")
-        body.pack(fill="both", expand=True)
-        rail = tk.Frame(body, bg="white", width=58, highlightthickness=1, highlightbackground="#E4EAF1")
-        rail.pack(side="left", fill="y")
-        rail.pack_propagate(False)
-        page_host = tk.Frame(body, bg="#F3F6FA")
-        page_host.pack(side="left", fill="both", expand=True)
+        page_host = tk.Frame(main, bg=C["bg"])
+        page_host.pack(fill="both", expand=True)
         page_host.rowconfigure(0, weight=1)
         page_host.columnconfigure(0, weight=1)
         self.tabs = page_host
         pages = []
         route_by_title = {}
 
+        def paint_row(entry, mode):
+            _page, row, icon_label, text_label, _marker = entry
+            row.configure(style={"on": "NavOn.TFrame", "hover": "NavHover.TFrame"}.get(mode, "NavOff.TFrame"))
+            bg = {"on": C["primary_soft"], "hover": C["surface_alt"]}.get(mode, "white")
+            icon_label.configure(bg=bg, fg=C["primary"] if mode == "on" else C["muted"])
+            text_label.configure(bg=bg, fg=C["primary"] if mode == "on" else C["text2"],
+                                 font=(FONT, 10, "bold") if mode == "on" else (FONT, 10))
+
         def show_page(page):
             page.tkraise()
-            for other_page, button, marker in pages:
-                active = other_page is page
-                button.configure(bg="#EAF1FF" if active else "white", fg="#2453B2" if active else "#65758A")
-                marker.configure(bg="#2453B2" if active else "white")
+            for entry in pages:
+                paint_row(entry, "on" if entry[0] is page else "off")
 
         def add_page(page, title, icon):
             page.grid(row=0, column=0, sticky="nsew")
-            button_wrap = tk.Frame(rail, bg="white", height=49)
-            button_wrap.pack(fill="x", pady=(7, 0))
-            button_wrap.pack_propagate(False)
-            marker = tk.Frame(button_wrap, bg="white", width=3)
-            marker.pack(side="left", fill="y")
-            button = tk.Button(button_wrap, text=icon, relief="flat", borderwidth=0, bg="white", fg="#65758A",
-                               activebackground="#EAF1FF", activeforeground="#2453B2", font=("Segoe UI Symbol", 16),
-                               cursor="hand2", command=lambda p=page: show_page(p))
-            button.pack(side="left", fill="both", expand=True, padx=(4, 7), pady=4)
-            def show_tooltip(event, target=button, caption=title):
-                tooltip = tk.Toplevel(self.root)
-                tooltip.wm_overrideredirect(True)
-                tooltip.wm_geometry(f"+{event.x_root + 12}+{event.y_root - 6}")
-                tk.Label(tooltip, text=caption, bg="#18324B", fg="white", font=("Segoe UI", 8), padx=9, pady=5).pack()
-                target._visitflow_tooltip = tooltip
+            row = ttk.Frame(nav, style="NavOff.TFrame", padding=(8, 3), cursor="hand2")
+            row.pack(fill="x", pady=2)
+            marker = None
+            icon_label = tk.Label(row, text=icon, bg="white", fg=C["muted"], font=("Segoe UI Symbol", 12), width=2, cursor="hand2")
+            icon_label.pack(side="left", padx=(2, 8), pady=5)
+            text_label = tk.Label(row, text=title, bg="white", fg=C["text2"], font=(FONT, 10), anchor="w", cursor="hand2")
+            text_label.pack(side="left", fill="x", expand=True)
+            entry = (page, row, icon_label, text_label, marker)
 
-            def hide_tooltip(_event, target=button):
-                tooltip = getattr(target, "_visitflow_tooltip", None)
-                if tooltip is not None and tooltip.winfo_exists():
-                    tooltip.destroy()
-                target._visitflow_tooltip = None
+            def hover(_event, inside):
+                if getattr(self, "_active_page", None) is page:
+                    return
+                paint_row(entry, "hover" if inside else "off")
 
-            button.bind("<Enter>", show_tooltip)
-            button.bind("<Leave>", hide_tooltip)
-            pages.append((page, button, marker))
+            for widget in (row, icon_label, text_label):
+                widget.bind("<Button-1>", lambda _event, p=page: (setattr(self, "_active_page", p), show_page(p)))
+                widget.bind("<Enter>", lambda event: hover(event, True))
+                widget.bind("<Leave>", lambda event: hover(event, False))
+            pages.append(entry)
             route_by_title[title] = page
 
         def navigate(title):
             page = route_by_title.get(title)
             if page is not None:
+                self._active_page = page
                 show_page(page)
 
         self.root.title("VisitFlow | Quản lý khách ra vào")
@@ -427,9 +784,10 @@ class VisitFlowApp:
         self.root.bind("<F5>", lambda _event: self.dashboard_tab.refresh() if hasattr(self, "dashboard_tab") else None)
         self.root.bind("<Control-f>", lambda _event: search_entry.focus_set())
         self.root.bind("<Escape>", self._reset_dashboard_filters)
+        self._navigate = navigate
         if pages:
-            first_page = pages[0]
-            show_page(first_page[0])
+            self._active_page = pages[0][0]
+            show_page(pages[0][0])
 
     def _reset_dashboard_filters(self, _event=None):
         dashboard = getattr(self, "dashboard_tab", None)
@@ -459,19 +817,14 @@ class BaseTab(ttk.Frame):
         self.api = api
 
     def heading(self, title: str, subtitle: str = ""):
-        header = tk.Frame(self, bg="#F3F6FA", height=70)
-        header.pack(fill="x", pady=(0, 16))
-        header.pack_propagate(False)
-        row = tk.Frame(header, bg="#F3F6FA")
-        row.pack(fill="x", pady=(5, 0))
-        tk.Frame(row, bg="#3159B7", width=4, height=28).pack(side="left", padx=(0, 10))
-        text_block = tk.Frame(row, bg="#F3F6FA")
+        header = tk.Frame(self, bg=C["bg"])
+        header.pack(fill="x", pady=(0, 18))
+        text_block = tk.Frame(header, bg=C["bg"])
         text_block.pack(side="left", fill="x", expand=True)
-        tk.Label(text_block, text=title, bg="#F3F6FA", fg="#15253B", font=("Segoe UI", 20, "bold")).pack(anchor="w")
+        tk.Label(text_block, text=title, bg=C["bg"], fg=C["text"], font=(FONT, 19, "bold"), anchor="w").pack(fill="x")
         if subtitle:
-            tk.Label(text_block, text=subtitle, bg="#F3F6FA", fg="#7B8798", font=("Segoe UI", 9)).pack(anchor="w", pady=(2, 0))
-        tk.Label(row, text="VISITFLOW  ·  WORKSPACE", bg="#EAF1FF", fg="#365898", font=("Segoe UI", 8, "bold"), padx=10, pady=6).pack(side="right")
-        tk.Frame(header, bg="#DFE6EE", height=1).pack(side="bottom", fill="x")
+            tk.Label(text_block, text=subtitle, bg=C["bg"], fg=C["muted"], font=(FONT, 10), anchor="w").pack(fill="x", pady=(2, 0))
+        return header
 
 
 class DashboardTab(BaseTab):
@@ -508,11 +861,11 @@ class DashboardTab(BaseTab):
 
     @staticmethod
     def _panel(parent, padx=14, pady=13):
-        return tk.Frame(parent, bg="white", padx=padx, pady=pady, highlightthickness=1, highlightbackground="#E0E6EE")
+        return make_card(parent, padx=padx, pady=pady)
 
     @staticmethod
     def _section_title(parent, text):
-        return tk.Label(parent, text=text, bg="white", fg="#17263B", font=("Segoe UI", 9, "bold"), anchor="w")
+        return tk.Label(parent, text=text, bg="white", fg=C["text"], font=(FONT, 10, "bold"), anchor="w")
 
     def _make_layout(self):
         self.configure(style="Page.TFrame")
@@ -523,24 +876,25 @@ class DashboardTab(BaseTab):
 
         self.form_panel = self._panel(self, padx=16, pady=17)
         self.form_panel.grid(row=0, column=0, sticky="nsew", padx=(14, 7), pady=14)
-        self.center = tk.Frame(self, bg="#F3F6FA")
+        self.center = tk.Frame(self, bg=C["bg"])
         self.center.grid(row=0, column=1, sticky="nsew", padx=7, pady=14)
         self.center.grid_columnconfigure(0, weight=1)
         self.center.grid_rowconfigure(2, weight=1)
-        self.right = tk.Frame(self, bg="#F3F6FA", width=238)
+        self.right = tk.Frame(self, bg=C["bg"], width=238)
         self.right.grid(row=0, column=2, sticky="nsew", padx=(7, 14), pady=14)
         self.right.grid_propagate(False)
 
         self._make_quick_form()
         self._make_center()
         self._make_right_rail()
+        self.bind("<Configure>", self._apply_layout, add="+")
 
     def _make_quick_form(self):
-        self._section_title(self.form_panel, "ĐĂNG KÝ KHÁCH MỚI").pack(anchor="w")
-        tk.Label(self.form_panel, text="Tạo yêu cầu tiếp đón nhanh", bg="white", fg="#8793A4", font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 12))
+        self._section_title(self.form_panel, "Đăng ký khách mới").pack(anchor="w")
+        tk.Label(self.form_panel, text="Tạo yêu cầu tiếp đón nhanh", bg="white", fg=C["muted"], font=(FONT, 9)).pack(anchor="w", pady=(2, 10))
         self.quick_fields = {}
         if self.user["role"] not in ("admin", "receptionist"):
-            tk.Label(self.form_panel, text="Tài khoản hiện tại không có quyền gửi đăng ký thay khách.", bg="white", fg="#637187", wraplength=185, justify="left", font=("Segoe UI", 9)).pack(anchor="w", pady=(6, 12))
+            tk.Label(self.form_panel, text="Tài khoản hiện tại không có quyền gửi đăng ký thay khách.", bg="white", fg=C["muted"], wraplength=185, justify="left", font=("Segoe UI", 9)).pack(anchor="w", pady=(6, 12))
             ttk.Button(self.form_panel, text="Mở danh sách lịch hẹn", command=lambda: self.navigate("Lịch hẹn"), style="Primary.TButton").pack(fill="x", pady=(0, 8))
             ttk.Button(self.form_panel, text="Mở quét QR", command=lambda: self.navigate("Check-in / Check-out")).pack(fill="x")
             return
@@ -564,14 +918,14 @@ class DashboardTab(BaseTab):
         self.quick_fields["purpose"].set("Họp đối tác")
         self.quick_fields["purpose"].pack(fill="x", pady=(4, 8))
 
-        self.quick_message = tk.Label(self.form_panel, text="", bg="white", fg="#087253", justify="left", wraplength=190, font=("Segoe UI", 8))
+        self.quick_message = tk.Label(self.form_panel, text="", bg="white", fg=C["success"], justify="left", wraplength=190, font=("Segoe UI", 8))
         self.quick_message.pack(anchor="w", pady=(3, 2))
         if getattr(self, "host_error", None):
-            self.quick_message.configure(text=self.host_error, fg="#B42318")
-        ttk.Button(self.form_panel, text="TIẾP NHẬN & GỬI DUYỆT", command=self.submit_quick_registration, style="Primary.TButton").pack(fill="x", pady=(8, 7), ipady=3)
+            self.quick_message.configure(text=self.host_error, fg=C["danger"])
+        ttk.Button(self.form_panel, text="Tiếp nhận & gửi duyệt", command=self.submit_quick_registration, style="Primary.TButton").pack(fill="x", pady=(8, 7), ipady=3)
         ttk.Button(self.form_panel, text="▣  Mở quét QR", command=lambda: self.navigate("Check-in / Check-out")).pack(fill="x")
         if not self.host_map:
-            tk.Label(self.form_panel, text="Chưa có nhân viên chủ trì hoạt động.", bg="white", fg="#B42318", font=("Segoe UI", 8), wraplength=190, justify="left").pack(anchor="w", pady=(8, 0))
+            tk.Label(self.form_panel, text="Chưa có nhân viên chủ trì hoạt động.", bg="white", fg=C["danger"], font=("Segoe UI", 8), wraplength=190, justify="left").pack(anchor="w", pady=(8, 0))
 
     @staticmethod
     def _host_label(host):
@@ -580,7 +934,7 @@ class DashboardTab(BaseTab):
 
     @staticmethod
     def _field_label(parent, text):
-        tk.Label(parent, text=text, bg="white", fg="#26364A", font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(7, 0))
+        tk.Label(parent, text=text, bg="white", fg=C["text2"], font=(FONT, 9, "bold")).pack(anchor="w", pady=(8, 0))
 
     def _form_field(self, parent, label, key):
         self._field_label(parent, label)
@@ -590,19 +944,19 @@ class DashboardTab(BaseTab):
 
     def submit_quick_registration(self):
         if not self.host_map:
-            self.quick_message.configure(text="Cần tạo nhân viên chủ trì trước khi đăng ký.", fg="#B42318")
+            self.quick_message.configure(text="Cần tạo nhân viên chủ trì trước khi đăng ký.", fg=C["danger"])
             return
         payload = {key: widget.get().strip() for key, widget in self.quick_fields.items()}
         payload["host_user_id"] = self.host_map.get(self.host_var.get())
         if not payload["host_user_id"]:
-            self.quick_message.configure(text="Hãy chọn người đón tiếp.", fg="#B42318")
+            self.quick_message.configure(text="Hãy chọn người đón tiếp.", fg=C["danger"])
             return
         try:
             result = self.api.post("/api/kiosk/visits", payload)
         except ApiError as exc:
-            self.quick_message.configure(text=str(exc), fg="#B42318")
+            self.quick_message.configure(text=str(exc), fg=C["danger"])
             return
-        self.quick_message.configure(text=result.get("message", "Đã gửi yêu cầu."), fg="#087253")
+        self.quick_message.configure(text=result.get("message", "Đã gửi yêu cầu."), fg=C["success"])
         for key, widget in self.quick_fields.items():
             if key == "purpose":
                 widget.set("Họp đối tác")
@@ -614,40 +968,48 @@ class DashboardTab(BaseTab):
             visits_page.refresh()
 
     def _make_center(self):
-        title_line = tk.Frame(self.center, bg="#F3F6FA")
-        title_line.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        tk.Label(title_line, text="Dashboard", bg="#F3F6FA", fg="#15253B", font=("Segoe UI", 19, "bold")).pack(side="left")
-        actions = tk.Frame(title_line, bg="#F3F6FA")
-        actions.pack(side="right")
-        self.focus_button = ttk.Button(actions, text="⛶  Tập trung", command=self.toggle_focus, style="Quiet.TButton")
+        title_line = tk.Frame(self.center, bg=C["bg"])
+        title_line.grid(row=0, column=0, sticky="ew", pady=(2, 14))
+        title_text = tk.Frame(title_line, bg=C["bg"])
+        title_text.pack(side="left")
+        tk.Label(title_text, text="Tổng quan", bg=C["bg"], fg=C["text"], font=(FONT, 19, "bold")).pack(anchor="w")
+        tk.Label(title_text, text=f"Xin chào, {self.user['full_name'].split()[-1]}", bg=C["bg"], fg=C["muted"], font=(FONT, 10)).pack(anchor="w")
+        actions = tk.Frame(title_line, bg=C["bg"])
+        actions.pack(side="right", anchor="s")
+        self.focus_button = ttk.Button(actions, text="⛶", command=self.toggle_focus, style="Quiet.TButton", width=3)
+        attach_tooltip(self.focus_button, "Chế độ tập trung: chỉ hiện bảng")
         self.focus_button.pack(side="left", padx=(0, 5))
-        self.auto_button = ttk.Button(actions, text="⟳  Tự làm mới: Tắt", command=self.toggle_auto_refresh, style="Quiet.TButton")
+        self.auto_button = ttk.Button(actions, text="⟳  Tự động: Tắt", command=self.toggle_auto_refresh, style="Quiet.TButton")
+        attach_tooltip(self.auto_button, "Tự làm mới mỗi 60 giây")
         self.auto_button.pack(side="left", padx=(0, 5))
-        ttk.Button(actions, text="Xuất CSV", command=self.export_filtered_csv, style="Quiet.TButton").pack(side="left", padx=(0, 5))
+        ttk.Button(actions, text="⭳  CSV", command=self.export_filtered_csv, style="Quiet.TButton").pack(side="left", padx=(0, 5))
         if self.user["role"] in ("admin", "receptionist", "host"):
-            ttk.Button(actions, text="＋ Tạo lịch", command=self.create_appointment, style="Primary.TButton").pack(side="left", padx=(0, 5))
-        ttk.Button(actions, text="↻", command=self.refresh, style="Quiet.TButton", width=3).pack(side="left")
+            ttk.Button(actions, text="＋  Tạo lịch", command=self.create_appointment, style="Primary.TButton").pack(side="left", padx=(0, 5))
+        refresh_button = ttk.Button(actions, text="↻", command=self.refresh, style="Quiet.TButton", width=3)
+        refresh_button.pack(side="left")
+        attach_tooltip(refresh_button, "Làm mới (F5)")
 
-        stats = tk.Frame(self.center, bg="#F3F6FA")
-        stats.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+        stats = tk.Frame(self.center, bg=C["bg"])
+        stats.grid(row=1, column=0, sticky="ew", pady=(0, 16))
         stat_items = (
-            ("currently_inside", "KHÁCH ĐANG TRONG TÒA NHÀ", "♙", "Đang hiện diện"),
-            ("checkins_today", "CHECK-IN HÔM NAY", "▦", "Lượt đã ghi nhận"),
-            ("checkouts_today", "CHECK-OUT HÔM NAY", "⇥", "Đã rời tòa nhà"),
-            ("upcoming", "LỊCH HẸN SẮP TỚI", "□", "Đã phê duyệt"),
+            ("currently_inside", "Đang ở trong", "♙", "Khách trong tòa nhà", C["success"], C["success_soft"]),
+            ("checkins_today", "Check-in", "→", "Lượt vào hôm nay", C["primary"], C["primary_soft"]),
+            ("checkouts_today", "Check-out", "←", "Lượt ra hôm nay", "#8B5CF6", "#F3EDFF"),
+            ("upcoming", "Sắp tới", "◷", "Lịch đã phê duyệt", C["warning"], C["warning_soft"]),
         )
-        for index, (key, label, icon, hint) in enumerate(stat_items):
+        for index, (key, label, icon, hint, accent, accent_soft) in enumerate(stat_items):
             stats.grid_columnconfigure(index, weight=1, uniform="stat")
-            card = tk.Frame(stats, bg="white", padx=9, pady=10, highlightthickness=1, highlightbackground="#E1E7EF")
-            card.grid(row=0, column=index, sticky="nsew", padx=(0 if index == 0 else 6, 0))
+            card = make_card(stats, padx=14, pady=12)
+            card.grid(row=0, column=index, sticky="nsew", padx=(0 if index == 0 else 10, 0))
             top = tk.Frame(card, bg="white")
             top.pack(fill="x")
-            tk.Label(top, text=icon, bg="#EEF3FF", fg="#3159B7", font=("Segoe UI Symbol", 10), width=2, pady=3).pack(side="left", padx=(0, 5))
-            tk.Label(top, text=label, bg="white", fg="#4B5B70", font=("Segoe UI", 6, "bold"), justify="left", wraplength=82, anchor="w").pack(side="left", fill="x", expand=True)
-            value = tk.Label(card, text="—", bg="white", fg="#142237", font=("Segoe UI", 22, "bold"))
-            value.pack(anchor="w", pady=(6, 0))
-            hint_label = tk.Label(card, text=hint, bg="white", fg="#7B8798", font=("Segoe UI", 8))
-            hint_label.pack(anchor="w", pady=(1, 0))
+            tk.Label(top, text=label, bg="white", fg=C["muted"], font=(FONT, 9, "bold"), anchor="w").pack(side="left", fill="x", expand=True)
+            tk.Label(top, text=icon, bg=accent_soft, fg=accent, font=("Segoe UI Symbol", 11, "bold"), width=2, pady=2).pack(side="right")
+            value = tk.Label(card, text="—", bg="white", fg=C["text"], font=(FONT, 24, "bold"), anchor="w")
+            value.pack(anchor="w", pady=(4, 0))
+            hint_label = tk.Label(card, text=hint, bg="white", fg=C["subtle"], font=(FONT, 8))
+            hint_label.pack(anchor="w")
+            tk.Frame(card, bg=accent, height=3).pack(fill="x", pady=(10, 0))
             self.cards[key] = value
             target_filter = {"currently_inside": "inside", "checkins_today": "today", "checkouts_today": "checkedout", "upcoming": "appointments"}.get(key, "all")
             for widget in (card, top, value, hint_label, *top.winfo_children()):
@@ -661,7 +1023,7 @@ class DashboardTab(BaseTab):
         toolbar = tk.Frame(table_card, bg="white")
         toolbar.grid(row=0, column=0, sticky="ew")
         toolbar.grid_columnconfigure(0, weight=1)
-        tk.Label(toolbar, text="DANH SÁCH KHÁCH RA VÀO", bg="white", fg="#1A293D", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w")
+        tk.Label(toolbar, text="Danh sách khách ra vào", bg="white", fg=C["text"], font=(FONT, 11, "bold")).grid(row=0, column=0, sticky="w")
         table_actions = tk.Frame(toolbar, bg="white")
         table_actions.grid(row=0, column=1, sticky="e")
         self.details_button = ttk.Button(table_actions, text="Chi tiết", command=self.show_visit_details, style="Quiet.TButton", state="disabled")
@@ -676,39 +1038,39 @@ class DashboardTab(BaseTab):
         filters.grid(row=1, column=0, sticky="ew", pady=(10, 8))
         self.filter_labels = {}
         for key, label in (("all", "Tất cả"), ("today", "Hôm nay"), ("pending", "Chờ duyệt"), ("inside", "Trong nhà"), ("appointments", "Lịch hẹn"), ("overdue", "Quá giờ"), ("checkedout", "Đã ra")):
-            button = tk.Button(filters, text=label, relief="flat", borderwidth=0, bg="white", fg="#68778B", activebackground="#F0F5FC", font=("Segoe UI", 7), cursor="hand2", padx=7, pady=5, command=lambda value=key: self.set_filter(value))
-            button.pack(side="left")
+            button = ttk.Button(filters, text=label, style="Seg.TButton", cursor="hand2", command=lambda value=key: self.set_filter(value))
+            button.pack(side="left", padx=(0, 2))
             self.filter_buttons[key] = button
             self.filter_labels[key] = label
 
         filter_tools = tk.Frame(table_card, bg="white")
         filter_tools.grid(row=2, column=0, sticky="ew", pady=(0, 7))
-        self.table_count = tk.Label(filter_tools, text="", bg="white", fg="#8490A0", font=("Segoe UI", 8))
-        self.table_count.pack(side="right", padx=(7, 0))
-        self.source_values = {"Tất cả nguồn": None, "Lễ tân": "staff", "Kiosk": "kiosk"}
-        self.source_combo = ttk.Combobox(filter_tools, textvariable=self.source_var, values=list(self.source_values), state="readonly", width=11)
-        self.source_combo.pack(side="right", padx=(5, 0))
-        self.source_combo.bind("<<ComboboxSelected>>", self._filter_combo_changed)
+        self.period_combo = ttk.Combobox(filter_tools, textvariable=self.period_var, values=("Tất cả thời gian", "Hôm nay", "7 ngày tới", "30 ngày tới"), state="readonly", width=14)
+        self.period_combo.pack(side="left", padx=(0, 6))
+        self.period_combo.bind("<<ComboboxSelected>>", self._filter_combo_changed)
         self.site_values = {"Tất cả cơ sở": None}
         for site in self.sites:
             self.site_values[site["name"]] = site["id"]
-        self.site_combo = ttk.Combobox(filter_tools, textvariable=self.site_var, values=list(self.site_values), state="readonly", width=15)
-        self.site_combo.pack(side="right", padx=(5, 0))
+        self.site_combo = ttk.Combobox(filter_tools, textvariable=self.site_var, values=list(self.site_values), state="readonly", width=13)
+        self.site_combo.pack(side="left", padx=(0, 6))
         self.site_combo.bind("<<ComboboxSelected>>", self._filter_combo_changed)
-        self.period_combo = ttk.Combobox(filter_tools, textvariable=self.period_var, values=("Tất cả thời gian", "Hôm nay", "7 ngày tới", "30 ngày tới"), state="readonly", width=13)
-        self.period_combo.pack(side="right", padx=(5, 0))
-        self.period_combo.bind("<<ComboboxSelected>>", self._filter_combo_changed)
-        tk.Frame(table_card, bg="#E6EBF1", height=1).grid(row=3, column=0, sticky="ew")
+        self.source_values = {"Tất cả nguồn": None, "Lễ tân": "staff", "Kiosk": "kiosk"}
+        self.source_combo = ttk.Combobox(filter_tools, textvariable=self.source_var, values=list(self.source_values), state="readonly", width=11)
+        self.source_combo.pack(side="left")
+        self.source_combo.bind("<<ComboboxSelected>>", self._filter_combo_changed)
+        self.table_count = tk.Label(filter_tools, text="", bg="white", fg=C["subtle"], font=(FONT, 8))
+        self.table_count.pack(side="right", padx=(7, 0))
+        tk.Frame(table_card, bg=C["border"], height=1).grid(row=3, column=0, sticky="ew")
 
         self.action_row = tk.Frame(table_card, bg="white")
         self.action_row.grid(row=4, column=0, sticky="ew", pady=(7, 0))
-        tk.Label(self.action_row, text="Thao tác lượt đã chọn:", bg="white", fg="#8793A4", font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(self.action_row, text="Lượt đã chọn", bg="white", fg=C["muted"], font=(FONT, 9)).pack(side="left")
         self.reject_button = None
         self.cancel_button = None
         if self.user["role"] in ("admin", "receptionist", "host"):
-            self.reject_button = ttk.Button(self.action_row, text="Từ chối", command=lambda: self._run_visit_action("reject"), style="Quiet.TButton", state="disabled")
+            self.reject_button = ttk.Button(self.action_row, text="Từ chối", command=lambda: self._run_visit_action("reject"), style="Danger.TButton", state="disabled")
             self.reject_button.pack(side="left", padx=(8, 3))
-            self.cancel_button = ttk.Button(self.action_row, text="Hủy lịch", command=lambda: self._run_visit_action("cancel"), style="Quiet.TButton", state="disabled")
+            self.cancel_button = ttk.Button(self.action_row, text="Hủy lịch", command=lambda: self._run_visit_action("cancel"), style="Danger.TButton", state="disabled")
             self.cancel_button.pack(side="left", padx=3)
         if self.user["role"] in ("admin", "receptionist", "security"):
             ttk.Button(self.action_row, text="Mở quét QR", command=lambda: self.navigate("Check-in / Check-out"), style="Quiet.TButton").pack(side="right")
@@ -722,14 +1084,10 @@ class DashboardTab(BaseTab):
         headings = {"guest": "Khách hàng", "phone": "Liên hệ", "host": "Người đón", "time": "Giờ hẹn", "purpose": "Mục đích", "site": "Khu vực", "status": "Trạng thái"}
         widths = {"guest": 96, "phone": 70, "host": 82, "time": 70, "purpose": 82, "site": 66, "status": 90}
         for column in columns:
-            self.tree.heading(column, text=headings[column])
+            self.tree.heading(column, text=headings[column], anchor="w")
             self.tree.column(column, width=widths[column], minwidth=42, stretch=False, anchor="w")
-        self.tree.tag_configure("pending", background="#FFF8E7", foreground="#714800")
-        self.tree.tag_configure("approved", background="#F0F5FF", foreground="#31539A")
-        self.tree.tag_configure("checked_in", background="#E8F8F0", foreground="#17674D")
-        self.tree.tag_configure("expired", background="#FFF0EE", foreground="#A53E35")
-        self.tree.tag_configure("overdue", background="#FFF0EE", foreground="#A53E35")
-        self.tree.tag_configure("neutral", background="white", foreground="#344054")
+        style_tree_tags(self.tree)
+        self.tree._empty_label = tk.Label(table_body, text="", bg="white", fg=C["subtle"], font=(FONT, 10))
         tree_scroll = ttk.Scrollbar(table_body, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
@@ -753,8 +1111,8 @@ class DashboardTab(BaseTab):
     def _make_right_rail(self):
         camera_card = self._panel(self.right, padx=13, pady=12)
         camera_card.pack(fill="x", pady=(0, 12))
-        self._section_title(camera_card, "CAMERA CHECK-IN & QUÉT QR").pack(anchor="w", pady=(0, 9))
-        self.camera_canvas = tk.Canvas(camera_card, width=190, height=108, bg="#15263B", highlightthickness=0)
+        self._section_title(camera_card, "Quét QR nhanh").pack(anchor="w", pady=(0, 9))
+        self.camera_canvas = tk.Canvas(camera_card, width=190, height=108, bg=C["navy"], highlightthickness=0)
         self.camera_canvas.pack(fill="x")
         self.camera_canvas.bind("<Configure>", lambda _event: self.draw_camera_card())
         self.draw_camera_card()
@@ -764,19 +1122,19 @@ class DashboardTab(BaseTab):
         chart_card.pack(fill="x", pady=(0, 12))
         title_row = tk.Frame(chart_card, bg="white")
         title_row.pack(fill="x", pady=(0, 3))
-        self._section_title(title_row, "LƯỢT KHÁCH THEO KHUNG GIỜ").pack(side="left")
-        tk.Label(title_row, text="24 giờ", bg="white", fg="#8793A4", font=("Segoe UI", 8)).pack(side="right")
+        self._section_title(title_row, "Lượt khách theo giờ").pack(side="left")
+        tk.Label(title_row, text="24 giờ", bg="white", fg=C["subtle"], font=("Segoe UI", 8)).pack(side="right")
         self.chart_canvas = tk.Canvas(chart_card, width=190, height=112, bg="white", highlightthickness=0)
         self.chart_canvas.pack(fill="x")
         self.chart_canvas.bind("<Configure>", lambda _event: self.draw_hourly_chart())
         legend = tk.Frame(chart_card, bg="white")
         legend.pack(anchor="center", pady=(3, 0))
-        tk.Label(legend, text="● Hôm nay", bg="white", fg="#48566B", font=("Segoe UI", 8)).pack(side="left", padx=(0, 11))
-        tk.Label(legend, text="● Rời đi", bg="white", fg="#159783", font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(legend, text="● Hôm nay", bg="white", fg=C["text2"], font=("Segoe UI", 8)).pack(side="left", padx=(0, 11))
+        tk.Label(legend, text="● Rời đi", bg="white", fg="#14B8A6", font=("Segoe UI", 8)).pack(side="left")
 
         alert_card = self._panel(self.right, padx=13, pady=12)
         alert_card.pack(fill="x")
-        self._section_title(alert_card, "CẦN THEO DÕI").pack(anchor="w", pady=(0, 7))
+        self._section_title(alert_card, "Cần theo dõi").pack(anchor="w", pady=(0, 7))
         self.alerts_frame = tk.Frame(alert_card, bg="white")
         self.alerts_frame.pack(fill="x")
 
@@ -784,7 +1142,7 @@ class DashboardTab(BaseTab):
         activity_card.pack(fill="x", pady=(12, 0))
         activity_head = tk.Frame(activity_card, bg="white")
         activity_head.pack(fill="x", pady=(0, 5))
-        self._section_title(activity_head, "HOẠT ĐỘNG GẦN ĐÂY").pack(side="left")
+        self._section_title(activity_head, "Hoạt động gần đây").pack(side="left")
         ttk.Button(activity_head, text="Mở lịch sử", command=lambda: self.navigate("Lịch sử ra vào"), style="Quiet.TButton").pack(side="right")
         self.activity_frame = tk.Frame(activity_card, bg="white")
         self.activity_frame.pack(fill="x")
@@ -796,20 +1154,20 @@ class DashboardTab(BaseTab):
         canvas.delete("all")
         width = max(canvas.winfo_width(), 180)
         height = max(canvas.winfo_height(), 108)
-        canvas.configure(bg="#15263B")
-        canvas.create_rectangle(0, height * 0.68, width, height, fill="#1F344B", outline="")
+        canvas.configure(bg=C["navy"])
+        canvas.create_rectangle(0, height * 0.68, width, height, fill=C["navy2"], outline="")
         canvas.create_rectangle(width * 0.12, height * 0.39, width * 0.40, height * 0.68, fill="#718197", outline="")
         canvas.create_rectangle(width * 0.59, height * 0.34, width * 0.84, height * 0.68, fill="#40566F", outline="")
         canvas.create_rectangle(width * 0.65, height * 0.42, width * 0.78, height * 0.58, fill="#D9E3EF", outline="")
-        canvas.create_text(width * 0.5, height * 0.24, text="CAMERA CHƯA MỞ", fill="#D6E1ED", font=("Segoe UI", 8, "bold"))
+        canvas.create_text(width * 0.5, height * 0.24, text="CAMERA CHƯA MỞ", fill=C["border_strong"], font=("Segoe UI", 8, "bold"))
         cx, cy = width * 0.5, height * 0.55
         size = 25
-        color = "#52D6A4"
+        color = "#34D399"
         for x, y, sx, sy in ((cx-size,cy-size,1,1),(cx+size,cy-size,-1,1),(cx-size,cy+size,1,-1),(cx+size,cy+size,-1,-1)):
             canvas.create_line(x, y, x + sx * 12, y, fill=color, width=2)
             canvas.create_line(x, y, x, y + sy * 12, fill=color, width=2)
         canvas.create_oval(cx-5, cy-5, cx+5, cy+5, fill=color, outline="")
-        canvas.create_text(width * 0.5, height - 9, text="Bấm nút bên dưới để bắt đầu quét", fill="white", font=("Segoe UI", 7))
+        canvas.create_text(width * 0.5, height - 9, text="Bấm nút bên dưới để bắt đầu quét", fill="white", font=("Segoe UI", 8))
 
     def draw_hourly_chart(self):
         canvas = getattr(self, "chart_canvas", None)
@@ -828,16 +1186,16 @@ class DashboardTab(BaseTab):
         plot_h = bottom - top
         for fraction in (0, 0.5, 1):
             y = bottom - plot_h * fraction
-            canvas.create_line(left, y, right, y, fill="#E7EBF1")
-            canvas.create_text(left - 5, y, text=str(int(ceiling * fraction)), fill="#8591A1", anchor="e", font=("Segoe UI", 7))
+            canvas.create_line(left, y, right, y, fill=C["border"])
+            canvas.create_text(left - 5, y, text=str(int(ceiling * fraction)), fill=C["muted"], anchor="e", font=("Segoe UI", 8))
         slot = max(10, (right - left) / 8)
         bar_w = max(3, min(8, slot * 0.24))
         for index, (hour, check_in, check_out) in enumerate(bins):
             center = left + slot * (index + 0.5)
-            for offset, value, color in ((-bar_w/2, check_in, "#3159B7"), (bar_w/2, check_out, "#189B84")):
+            for offset, value, color in ((-bar_w/2, check_in, C["primary"]), (bar_w/2, check_out, "#14B8A6")):
                 bar_height = (value / ceiling) * plot_h
                 canvas.create_rectangle(center + offset - bar_w/2, bottom - bar_height, center + offset + bar_w/2, bottom, fill=color, outline="")
-            canvas.create_text(center, bottom + 12, text=f"{hour:02d}", fill="#718096", font=("Segoe UI", 7))
+            canvas.create_text(center, bottom + 12, text=f"{hour:02d}", fill=C["muted"], font=("Segoe UI", 8))
 
     def _render_alerts(self):
         for child in self.alerts_frame.winfo_children():
@@ -855,37 +1213,37 @@ class DashboardTab(BaseTab):
                         overdue.append((row, int((now - end).total_seconds() // 60)))
                 except (KeyError, TypeError, ValueError):
                     continue
-        alerts = [("!", f"{row['guest_name']} · Quá giờ {minutes} phút", "#B42318", "#FDE9E7") for row, minutes in sorted(overdue, key=lambda item: item[1], reverse=True)[:2]]
+        alerts = [("!", f"{row['guest_name']} · Quá giờ {minutes} phút", C["danger"], C["danger_soft"]) for row, minutes in sorted(overdue, key=lambda item: item[1], reverse=True)[:2]]
         for row in pending[:2]:
-            alerts.append(("○", f"{row['guest_name']} · Chờ duyệt", "#9A6500", "#FFF2D1"))
+            alerts.append(("○", f"{row['guest_name']} · Chờ duyệt", C["warning"], C["warning_soft"]))
         if not alerts:
-            tk.Label(self.alerts_frame, text="✓  Không có cảnh báo cần xử lý", bg="white", fg="#16805F", font=("Segoe UI", 8), anchor="w", wraplength=210, justify="left").pack(fill="x", pady=3)
+            tk.Label(self.alerts_frame, text="✓  Không có cảnh báo cần xử lý", bg="white", fg=C["success"], font=("Segoe UI", 8), anchor="w", wraplength=210, justify="left").pack(fill="x", pady=3)
             return
         for icon, text, fg, bg in alerts[:2]:
             row_frame = tk.Frame(self.alerts_frame, bg="white")
             row_frame.pack(fill="x", pady=4)
             tk.Label(row_frame, text=icon, bg=bg, fg=fg, width=2, font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 7))
-            tk.Label(row_frame, text=text, bg="white", fg="#35445A", font=("Segoe UI", 8), anchor="w", wraplength=180, justify="left").pack(side="left", fill="x", expand=True)
+            tk.Label(row_frame, text=text, bg="white", fg=C["text2"], font=("Segoe UI", 8), anchor="w", wraplength=180, justify="left").pack(side="left", fill="x", expand=True)
         ttk.Button(self.alerts_frame, text="Xem lịch hẹn", command=lambda: self.navigate("Lịch hẹn"), style="Quiet.TButton").pack(anchor="e", pady=(5, 0))
 
     def _render_activity(self, history):
         for child in self.activity_frame.winfo_children():
             child.destroy()
         if not history:
-            tk.Label(self.activity_frame, text="Chưa có sự kiện ra vào.", bg="white", fg="#8793A4", font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=3)
+            tk.Label(self.activity_frame, text="Chưa có sự kiện ra vào.", bg="white", fg=C["subtle"], font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=3)
             return
         for event in history[:2]:
             check_in = event.get("event_type") == "check_in"
             title = "Đã check-in" if check_in else "Đã check-out"
-            color = "#14816B" if check_in else "#3159B7"
+            color = C["success"] if check_in else C["primary"]
             time_label = format_local_datetime(event.get("event_at", ""))[-5:]
             line = tk.Frame(self.activity_frame, bg="white")
             line.pack(fill="x", pady=3)
             tk.Label(line, text="●", bg="white", fg=color, font=("Segoe UI", 8)).pack(side="left", padx=(0, 6))
             text = tk.Frame(line, bg="white")
             text.pack(side="left", fill="x", expand=True)
-            tk.Label(text, text=f"{title} · {event.get('guest_name', 'Khách')}", bg="white", fg="#35445A", font=("Segoe UI", 8, "bold"), anchor="w", wraplength=155).pack(fill="x")
-            tk.Label(text, text=f"{event.get('host_name', '')} · {time_label}", bg="white", fg="#8A96A5", font=("Segoe UI", 7), anchor="w").pack(fill="x")
+            tk.Label(text, text=f"{title} · {event.get('guest_name', 'Khách')}", bg="white", fg=C["text2"], font=("Segoe UI", 8, "bold"), anchor="w", wraplength=155).pack(fill="x")
+            tk.Label(text, text=f"{event.get('host_name', '')} · {time_label}", bg="white", fg=C["subtle"], font=("Segoe UI", 8), anchor="w").pack(fill="x")
 
     def _filter_combo_changed(self, _event=None):
         self.period_filter = self.period_var.get()
@@ -895,26 +1253,35 @@ class DashboardTab(BaseTab):
 
     def toggle_focus(self):
         self.focus_mode = not self.focus_mode
-        if self.focus_mode:
-            self.form_panel.grid_remove()
-            self.right.grid_remove()
-            self.grid_columnconfigure(0, minsize=0)
-            self.grid_columnconfigure(2, minsize=0)
-            self.focus_button.configure(text="⛶  Hiện đầy đủ")
-        else:
+        self._apply_layout()
+
+    def _apply_layout(self, _event=None):
+        """Show side columns only when there is room; focus mode hides both."""
+        width = self.winfo_width()
+        show_right = not self.focus_mode and width >= 1180
+        show_form = not self.focus_mode and width >= 900
+        if show_right == getattr(self, "_right_shown", None) and show_form == getattr(self, "_form_shown", None):
+            return
+        self._right_shown, self._form_shown = show_right, show_form
+        if show_form:
             self.form_panel.grid()
+        else:
+            self.form_panel.grid_remove()
+        if show_right:
             self.right.grid()
-            self.grid_columnconfigure(0, minsize=220)
-            self.grid_columnconfigure(2, minsize=238)
-            self.focus_button.configure(text="⛶  Tập trung")
+        else:
+            self.right.grid_remove()
+        self.grid_columnconfigure(0, minsize=220 if show_form else 0)
+        self.grid_columnconfigure(2, minsize=238 if show_right else 0)
+        self.center.grid_configure(padx=(7 if show_form else 16, 7 if show_right else 16))
 
     def toggle_auto_refresh(self):
         self.auto_refresh_enabled = not self.auto_refresh_enabled
         if self.auto_refresh_enabled:
-            self.auto_button.configure(text="⟳  Tự làm mới: Bật")
+            self.auto_button.configure(text="⟳  Tự động: Bật")
             self.auto_refresh_id = self.after(60_000, self._auto_refresh_tick)
         else:
-            self.auto_button.configure(text="⟳  Tự làm mới: Tắt")
+            self.auto_button.configure(text="⟳  Tự động: Tắt")
             if self.auto_refresh_id is not None:
                 try:
                     self.after_cancel(self.auto_refresh_id)
@@ -956,7 +1323,12 @@ class DashboardTab(BaseTab):
         if self.details_button is not None:
             self.details_button.configure(state="normal" if row else "disabled")
         if self.approve_button is not None:
-            self.approve_button.configure(state="normal" if row and row.get("status") == "pending" else "disabled")
+            status = row.get("status") if row else None
+            if status in ("approved", "checked_in"):
+                self.approve_button.configure(text="Mở lại QR", state="normal", command=lambda: self._run_visit_action("reopen_qr"))
+            else:
+                self.approve_button.configure(text="Duyệt & QR", state="normal" if status == "pending" else "disabled",
+                                              command=lambda: self._run_visit_action("approve"))
         if self.reject_button is not None:
             self.reject_button.configure(state="normal" if row and row.get("status") == "pending" else "disabled")
         if self.cancel_button is not None:
@@ -1042,12 +1414,13 @@ class DashboardTab(BaseTab):
                 scheduled_text = "—"
             self.tree.insert("", "end", iid=str(row["id"]), values=(
                 row.get("guest_name", "—"), row.get("guest_phone", "—"), row.get("host_name", "—"), scheduled_text,
-                row.get("purpose", "—"), row.get("site_name", "—"), "Quá giờ" if status == "overdue" else STATUS_LABELS.get(row.get("status"), row.get("status", "—")),
+                row.get("purpose", "—"), row.get("site_name", "—"), status_text(row.get("status"), status == "overdue"),
             ), tags=(status if status in ("pending", "approved", "checked_in", "expired", "overdue") else "neutral",))
-        self.table_count.configure(text=f"{len(filtered)} kết quả · tối đa 500 lượt gần nhất")
+        self.table_count.configure(text=f"{len(filtered)} kết quả")
+        show_empty(self.tree, not filtered, "Không có lượt khách phù hợp bộ lọc")
         for key, button in self.filter_buttons.items():
             active = key == self.active_filter
-            button.configure(bg="#F0F5FF" if active else "white", fg="#2453B2" if active else "#68778B", font=("Segoe UI", 8, "bold" if active else "normal"))
+            set_button_style(button, "SegOn.TButton" if active else "Seg.TButton")
         active_visits = [row for row in self.visits if row.get("status") == "checked_in"]
         today_visits = []
         for row in self.visits:
@@ -1077,6 +1450,9 @@ class DashboardTab(BaseTab):
                 menu.add_separator()
                 menu.add_command(label="Duyệt và tạo QR", command=lambda: self._run_visit_action("approve"))
                 menu.add_command(label="Từ chối yêu cầu", command=lambda: self._run_visit_action("reject"))
+            if row.get("status") in ("approved", "checked_in") and self.user["role"] in ("admin", "receptionist", "host"):
+                menu.add_separator()
+                menu.add_command(label="Mở lại mã QR", command=lambda: self._run_visit_action("reopen_qr"))
             if row.get("status") in ("pending", "approved") and self.user["role"] in ("admin", "receptionist", "host"):
                 menu.add_command(label="Hủy lịch hẹn", command=lambda: self._run_visit_action("cancel"))
             if self.user["role"] in ("admin", "receptionist", "security"):
@@ -1113,7 +1489,7 @@ class DashboardTab(BaseTab):
         except ApiError as exc:
             status_label = getattr(self.winfo_toplevel(), "api_status_label", None)
             if status_label is not None and status_label.winfo_exists():
-                status_label.configure(fg="#D14343")
+                status_label.configure(fg="#EF4444")
             if not silent:
                 show_api_error(exc)
             return
@@ -1131,29 +1507,125 @@ class DashboardTab(BaseTab):
         notice = getattr(app, "pending_button", None)
         status_label = getattr(app, "api_status_label", None)
         if status_label is not None and status_label.winfo_exists():
-            status_label.configure(fg="#119778")
+            status_label.configure(fg="#10B981")
         if notice is not None and notice.winfo_exists():
             notice.configure(text=f"🔔  {self.last_data.get('pending', 0)}")
 
 
+def set_button_style(button, name: str):
+    """Change a ttk button's style while keeping the corner-colour prefix added on map."""
+    current = str(button.cget("style"))
+    prefix = current.split(".", 1)[0] + "." if current.startswith("bg") else ""
+    if prefix and prefix + name not in _BG_STYLES:
+        ttk.Style(button).configure(prefix + name, background=ttk.Style(button).lookup(current, "background"))
+        _BG_STYLES.add(prefix + name)
+    if current != prefix + name:
+        button.configure(style=prefix + name)
+
+
+def make_card(parent, padx=0, pady=0, style="Card.TFrame"):
+    """Rounded white card with a soft shadow; the padding keeps children clear of the corners."""
+    inset = 7 if style == "Card.TFrame" else 1
+    return ttk.Frame(parent, style=style, padding=(inset + max(padx, 6), inset + max(pady, 6)))
+
+
+def make_search_field(parent, variable: tk.StringVar, placeholder: str, width=36):
+    """Search box with icon, placeholder text and a clear button."""
+    box = ttk.Frame(parent, style="Field.TFrame", padding=(6, 2))
+    tk.Label(box, text="⌕", bg="white", fg=C["muted"], font=("Segoe UI Symbol", 12)).pack(side="left", padx=(6, 2))
+    entry = tk.Entry(box, textvariable=variable, relief="flat", bd=0, bg="white", fg=C["text"], insertbackground=C["text"], font=(FONT, 10), width=width)
+    entry.pack(side="left", fill="x", expand=True, ipady=7, padx=(4, 2))
+    hint = tk.Label(box, text=placeholder, bg="white", fg=C["subtle"], font=(FONT, 9))
+    clear = tk.Button(box, text="×", command=lambda: variable.set(""), relief="flat", borderwidth=0, bg="white", fg=C["subtle"],
+                      activebackground="white", font=(FONT, 11), cursor="hand2", padx=8)
+
+    def sync(*_args):
+        if variable.get():
+            hint.place_forget()
+            clear.pack(side="right")
+        else:
+            hint.place(in_=entry, x=1, rely=0.5, anchor="w")
+            clear.pack_forget()
+
+    hint.bind("<Button-1>", lambda _event: entry.focus_set())
+    entry.bind("<FocusIn>", lambda _event: box.configure(style="FieldFocus.TFrame"), add="+")
+    entry.bind("<FocusOut>", lambda _event: box.configure(style="Field.TFrame"), add="+")
+    entry.bind("<Escape>", lambda _event: variable.set(""), add="+")
+    variable.trace_add("write", sync)
+    box.after_idle(sync)
+    return box, entry
+
+
+def make_list_page(tab, title, subtitle, placeholder):
+    """Shared layout for list pages: heading with actions, toolbar, then a card holding filters and the table."""
+    header = tab.heading(title, subtitle)
+    header_actions = tk.Frame(header, bg=C["bg"])
+    header_actions.pack(side="right", anchor="s")
+    toolbar = tk.Frame(tab, bg=C["bg"])
+    toolbar.pack(fill="x", pady=(0, 12))
+    card = make_card(tab)
+    card.pack(fill="both", expand=True)
+    filters = tk.Frame(card, bg="white", padx=16, pady=12)
+    filters.pack(fill="x")
+    search, _entry = make_search_field(filters, tab.search_var, placeholder)
+    search.pack(side="left")
+    count = tk.Label(filters, text="", bg=C["soft"], fg=C["muted"], font=(FONT, 8, "bold"), padx=9, pady=3)
+    count.pack(side="right")
+    tk.Frame(card, bg=C["border"], height=1).pack(fill="x")
+    body = tk.Frame(card, bg="white")
+    body.pack(fill="both", expand=True)
+    return header_actions, toolbar, filters, count, body
+
+
+ROW_TINTS = {
+    "pending": "#FFF9EE", "approved": "#F7F6FF", "checked_in": "#EFFAF5",
+    "expired": "#FEF4F4", "overdue": "#FEF4F4", "even": "white", "odd": "#FAFAFD", "neutral": "white",
+}
+
+
+def style_tree_tags(tree: ttk.Treeview):
+    for tag, color in ROW_TINTS.items():
+        tree.tag_configure(tag, background=color)
+    tree.tag_configure("overdue", foreground=C["danger"])
+    tree.tag_configure("expired", foreground=C["danger"])
+
+
+def status_text(status: str | None, overdue: bool = False) -> str:
+    if overdue:
+        return "●  Quá giờ"
+    return "●  " + STATUS_LABELS.get(status, status or "—")
+
+
 def make_tree(parent, columns, headings, widths=None):
-    container = ttk.Frame(parent)
+    container = tk.Frame(parent, bg="white", padx=1, pady=1)
     container.pack(fill="both", expand=True)
     tree = ttk.Treeview(container, columns=columns, show="headings", selectmode="browse")
     vs = ttk.Scrollbar(container, orient="vertical", command=tree.yview)
     hs = ttk.Scrollbar(container, orient="horizontal", command=tree.xview)
     tree.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
-    tree.tag_configure("even", background="white")
-    tree.tag_configure("odd", background="#F7F9FC")
+    style_tree_tags(tree)
     for index, (column, label) in enumerate(zip(columns, headings)):
-        tree.heading(column, text=label)
-        tree.column(column, width=(widths[index] if widths else 120), minwidth=65, stretch=True)
+        tree.heading(column, text=label, anchor="w")
+        tree.column(column, width=(widths[index] if widths else 120), minwidth=65, stretch=True, anchor="w")
     tree.grid(row=0, column=0, sticky="nsew")
     vs.grid(row=0, column=1, sticky="ns")
     hs.grid(row=1, column=0, sticky="ew")
     container.rowconfigure(0, weight=1)
     container.columnconfigure(0, weight=1)
+    tree._empty_label = tk.Label(container, text="Không có dữ liệu phù hợp", bg="white", fg=C["subtle"], font=(FONT, 10))
     return tree
+
+
+def show_empty(tree: ttk.Treeview, empty: bool, text: str = "Không có dữ liệu phù hợp"):
+    label = getattr(tree, "_empty_label", None)
+    if label is None:
+        return
+    if empty:
+        label.configure(text=f"∅\n{text}")
+        label.place(in_=tree, relx=0.5, rely=0.45, anchor="center")
+        label.lift()
+    else:
+        label.place_forget()
 
 
 def selected_id(tree: ttk.Treeview) -> int | None:
@@ -1177,13 +1649,13 @@ def export_records_csv(parent, filename, headers, rows):
     card.grid_columnconfigure(0, weight=1)
     card.grid_rowconfigure(4, weight=1)
 
-    summary = tk.Frame(card, bg="#F2F6FC", padx=13, pady=11)
+    summary = tk.Frame(card, bg=C["surface_alt"], padx=13, pady=11)
     summary.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-    tk.Label(summary, text=f"{len(rows):,}", bg="#F2F6FC", fg="#173A63", font=("Segoe UI", 18, "bold")).pack(side="left")
-    tk.Label(summary, text="dòng sẽ xuất", bg="#F2F6FC", fg="#65758A", font=("Segoe UI", 9)).pack(side="left", padx=(7, 18))
-    tk.Frame(summary, bg="#D8E2EF", width=1, height=28).pack(side="left", padx=(0, 14))
-    tk.Label(summary, text=f"{len(headers)}", bg="#F2F6FC", fg="#173A63", font=("Segoe UI", 18, "bold")).pack(side="left")
-    tk.Label(summary, text="cột dữ liệu", bg="#F2F6FC", fg="#65758A", font=("Segoe UI", 9)).pack(side="left", padx=(7, 0))
+    tk.Label(summary, text=f"{len(rows):,}", bg=C["surface_alt"], fg=C["navy"], font=("Segoe UI", 18, "bold")).pack(side="left")
+    tk.Label(summary, text="dòng sẽ xuất", bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 9)).pack(side="left", padx=(7, 18))
+    tk.Frame(summary, bg=C["border"], width=1, height=28).pack(side="left", padx=(0, 14))
+    tk.Label(summary, text=f"{len(headers)}", bg=C["surface_alt"], fg=C["navy"], font=("Segoe UI", 18, "bold")).pack(side="left")
+    tk.Label(summary, text="cột dữ liệu", bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 9)).pack(side="left", padx=(7, 0))
 
     path_line = tk.Frame(card, bg="white")
     path_line.grid(row=1, column=0, sticky="ew", pady=(0, 12))
@@ -1191,23 +1663,23 @@ def export_records_csv(parent, filename, headers, rows):
     path_var = tk.StringVar(value="")
     path_entry = ttk.Entry(path_line, textvariable=path_var, state="readonly")
     path_entry.grid(row=0, column=0, sticky="ew")
-    status = tk.Label(card, text="", bg="white", fg="#B42318", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=780)
+    status = tk.Label(card, text="", bg="white", fg=C["danger"], font=("Segoe UI", 8), anchor="w", justify="left", wraplength=780)
     export_button = ttk.Button(path_line, text="Chọn nơi lưu…", style="Quiet.TButton")
     export_button.grid(row=0, column=1, padx=(8, 0))
 
     options = tk.Frame(card, bg="white")
     options.grid(row=2, column=0, sticky="ew", pady=(0, 10))
-    tk.Label(options, text="Mã hóa", bg="white", fg="#526174", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 6))
+    tk.Label(options, text="Mã hóa", bg="white", fg=C["muted"], font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 6))
     encoding_var = tk.StringVar(value="Excel · UTF-8 BOM")
     ttk.Combobox(options, textvariable=encoding_var, values=("Excel · UTF-8 BOM", "UTF-8"), state="readonly", width=20).pack(side="left", padx=(0, 18))
-    tk.Label(options, text="Dấu phân tách", bg="white", fg="#526174", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 6))
+    tk.Label(options, text="Dấu phân tách", bg="white", fg=C["muted"], font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 6))
     delimiter_var = tk.StringVar(value="Dấu phẩy (,)")
     ttk.Combobox(options, textvariable=delimiter_var, values=("Dấu phẩy (,)", "Dấu chấm phẩy (;)"), state="readonly", width=20).pack(side="left")
 
     preview_title = tk.Frame(card, bg="white")
     preview_title.grid(row=3, column=0, sticky="new")
-    tk.Label(preview_title, text="XEM TRƯỚC DỮ LIỆU", bg="white", fg="#344054", font=("Segoe UI", 8, "bold")).pack(side="left")
-    tk.Label(preview_title, text="Tối đa 8 dòng", bg="white", fg="#8793A4", font=("Segoe UI", 8)).pack(side="right")
+    tk.Label(preview_title, text="XEM TRƯỚC DỮ LIỆU", bg="white", fg=C["text2"], font=("Segoe UI", 8, "bold")).pack(side="left")
+    tk.Label(preview_title, text="Tối đa 8 dòng", bg="white", fg=C["subtle"], font=("Segoe UI", 8)).pack(side="right")
     preview = tk.Frame(card, bg="white")
     preview.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
     preview.grid_rowconfigure(0, weight=1)
@@ -1215,7 +1687,7 @@ def export_records_csv(parent, filename, headers, rows):
     preview_tree = ttk.Treeview(preview, columns=tuple(f"c{index}" for index in range(len(headers))), show="headings", height=8)
     for index, header in enumerate(headers):
         column = f"c{index}"
-        preview_tree.heading(column, text=str(header))
+        preview_tree.heading(column, text=str(header), anchor="w")
         preview_tree.column(column, width=145, minwidth=90, stretch=False, anchor="w")
     vertical = ttk.Scrollbar(preview, orient="vertical", command=preview_tree.yview)
     horizontal = ttk.Scrollbar(preview, orient="horizontal", command=preview_tree.xview)
@@ -1227,7 +1699,7 @@ def export_records_csv(parent, filename, headers, rows):
         values = list(row[:len(headers)]) + [""] * max(0, len(headers) - len(row))
         preview_tree.insert("", "end", iid=f"preview-{index}", values=values)
 
-    note = tk.Label(card, text="Chỉ các dòng đang hiển thị sau khi lọc được đưa vào tệp. Công thức CSV nguy hiểm được chuyển thành văn bản.", bg="#F2F6FC", fg="#63748A", font=("Segoe UI", 8), anchor="w", padx=10, pady=8, wraplength=820, justify="left")
+    note = tk.Label(card, text="Chỉ các dòng đang hiển thị sau khi lọc được đưa vào tệp. Công thức CSV nguy hiểm được chuyển thành văn bản.", bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 8), anchor="w", padx=10, pady=8, wraplength=820, justify="left")
     note.grid(row=5, column=0, sticky="ew", pady=(10, 0))
     status.grid(row=6, column=0, sticky="ew", pady=(7, 0))
     actions = tk.Frame(card, bg="white")
@@ -1263,9 +1735,9 @@ def export_records_csv(parent, filename, headers, rows):
                 writer.writerow(headers)
                 writer.writerows([safe_cell(cell) for cell in row] for row in rows)
         except OSError as exc:
-            status.configure(text=f"Không thể lưu tệp: {exc}", fg="#B42318")
+            status.configure(text=f"Không thể lưu tệp: {exc}", fg=C["danger"])
             return
-        status.configure(text=f"Đã xuất {len(rows):,} dòng vào {path}", fg="#087253")
+        status.configure(text=f"Đã xuất {len(rows):,} dòng vào {path}", fg=C["success"])
         save_button.configure(text="Hoàn tất", command=win.destroy)
 
     export_button.configure(command=choose_path)
@@ -1280,35 +1752,26 @@ class VisitsTab(BaseTab):
         self.visible_rows = []
         self.search_var = tk.StringVar()
         self.status_var = tk.StringVar(value="Tất cả trạng thái")
-        self.heading("Lịch hẹn", "Tạo, duyệt và tra cứu các yêu cầu đến thăm.")
-        toolbar = ttk.Frame(self)
-        toolbar.pack(fill="x", pady=(0, 10))
+        header_actions, toolbar, filters, self.result_count, body = make_list_page(
+            self, "Lịch hẹn", "Tạo, duyệt và tra cứu các yêu cầu đến thăm.", "Tìm khách, điện thoại, người chủ trì…")
         if user["role"] in ("admin", "receptionist", "host"):
-            ttk.Button(toolbar, text="Tạo lịch hẹn", command=self.create_visit, style="Primary.TButton").pack(side="left")
-            ttk.Button(toolbar, text="Sửa lịch", command=self.edit_visit).pack(side="left", padx=6)
-            ttk.Button(toolbar, text="Duyệt & tạo QR", command=self.approve, style="Primary.TButton").pack(side="left", padx=6)
-            ttk.Button(toolbar, text="Từ chối", command=self.reject).pack(side="left")
-            ttk.Button(toolbar, text="Hủy lịch", command=self.cancel).pack(side="left", padx=6)
-        ttk.Button(toolbar, text="Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="right", padx=(6, 0))
-        ttk.Button(toolbar, text="Làm mới", command=self.refresh).pack(side="right")
-        filters = tk.Frame(self, bg="white", padx=12, pady=9, highlightthickness=1, highlightbackground="#E0E6EE")
-        filters.pack(fill="x", pady=(0, 10))
-        tk.Label(filters, text="TÌM LỊCH", bg="white", fg="#68778B", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 9))
-        search = ttk.Entry(filters, textvariable=self.search_var, width=34)
-        search.pack(side="left", fill="x", expand=True)
-        search.bind("<Escape>", lambda _event: self.search_var.set(""))
+            ttk.Button(header_actions, text="＋  Tạo lịch hẹn", command=self.create_visit, style="Primary.TButton").pack(side="right")
+            tk.Label(toolbar, text="Lịch đã chọn", bg=C["bg"], fg=C["muted"], font=(FONT, 9)).pack(side="left", padx=(0, 10))
+            ttk.Button(toolbar, text="✓  Duyệt & tạo QR", command=self.approve, style="Primary.TButton").pack(side="left")
+            ttk.Button(toolbar, text="▣  Mở lại QR", command=self.reopen_qr).pack(side="left", padx=(6, 0))
+            ttk.Button(toolbar, text="✎  Sửa lịch", command=self.edit_visit).pack(side="left", padx=(6, 0))
+            ttk.Button(toolbar, text="Từ chối", command=self.reject, style="Danger.TButton").pack(side="left", padx=(6, 0))
+            ttk.Button(toolbar, text="Hủy lịch", command=self.cancel, style="Danger.TButton").pack(side="left", padx=(6, 0))
+        ttk.Button(header_actions, text="⭳  Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="right", padx=(0, 8))
+        ttk.Button(header_actions, text="↻  Làm mới", command=self.refresh, style="Quiet.TButton").pack(side="right", padx=(0, 8))
         status_labels = ["Tất cả trạng thái", *STATUS_LABELS.values()]
-        status_combo = ttk.Combobox(filters, textvariable=self.status_var, values=status_labels, state="readonly", width=17)
-        status_combo.pack(side="left", padx=(8, 0))
+        status_combo = ttk.Combobox(filters, textvariable=self.status_var, values=status_labels, state="readonly", width=18)
+        status_combo.pack(side="left", padx=(10, 0))
         status_combo.bind("<<ComboboxSelected>>", lambda _event: self.render_rows())
-        self.result_count = tk.Label(filters, text="", bg="white", fg="#8793A4", font=("Segoe UI", 8))
-        self.result_count.pack(side="right", padx=(10, 0))
         self.search_var.trace_add("write", lambda *_args: self.render_rows())
-        self.tree = make_tree(self, ("guest", "phone", "host", "time", "status", "purpose", "location", "source"),
-                              ("Khách", "Điện thoại", "Nhân viên chủ trì", "Bắt đầu (giờ địa phương)", "Trạng thái", "Mục đích", "Quy mô / khu vực", "Nguồn"),
-                              (160, 115, 160, 170, 110, 190, 180, 80))
-        for status, color in (("pending", "#FFF5DD"), ("approved", "#EEF4FF"), ("checked_in", "#E5F7EE"), ("expired", "#FFF0EE")):
-            self.tree.tag_configure(status, background=color)
+        self.tree = make_tree(body, ("guest", "phone", "host", "time", "status", "purpose", "location", "source"),
+                              ("Khách", "Điện thoại", "Nhân viên chủ trì", "Bắt đầu", "Trạng thái", "Mục đích", "Quy mô / khu vực", "Nguồn"),
+                              (170, 115, 160, 140, 130, 160, 200, 80))
         self.refresh()
 
     def refresh(self):
@@ -1338,9 +1801,11 @@ class VisitsTab(BaseTab):
             tag = row.get("status") if row.get("status") in ("pending", "approved", "checked_in", "expired") else ("even" if index % 2 == 0 else "odd")
             location = " · ".join(value for value in (row.get("site_name", ""), row.get("access_area", "")) if value)
             scale_location = f"{row.get('visitor_count', 1)} khách · {location or 'Chưa chọn khu vực'}"
+            source = {"staff": "Lễ tân", "kiosk": "Kiosk"}.get(row["source"], row["source"])
             self.tree.insert("", "end", iid=str(row["id"]), values=(row["guest_name"], row["guest_phone"], row["host_name"],
-                format_local_datetime(row["scheduled_start"]), STATUS_LABELS.get(row["status"], row["status"]), row["purpose"], scale_location, row["source"]), tags=(tag,))
+                format_local_datetime(row["scheduled_start"]), status_text(row["status"]), row["purpose"], scale_location, source), tags=(tag,))
         self.result_count.configure(text=f"{len(rows)} kết quả")
+        show_empty(self.tree, not rows, "Không có lịch hẹn phù hợp")
 
     def export_csv(self):
         export_records_csv(
@@ -1416,9 +1881,9 @@ class VisitsTab(BaseTab):
         end_field.grid(row=3, column=1, sticky="ew", padx=(12, 0), pady=(0, 12))
         local_end = datetime.fromisoformat(existing["scheduled_end"]).astimezone() if existing else local_start + timedelta(hours=1)
         end.insert(0, local_end.strftime("%Y-%m-%d %H:%M"))
-        guest_hint = tk.Label(frame, text="", bg="#F2F6FC", fg="#586B82", font=("Segoe UI", 8), anchor="w", padx=10, pady=7)
+        guest_hint = tk.Label(frame, text="", bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 8), anchor="w", padx=10, pady=7)
         guest_hint.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-        message = tk.Label(frame, text="", bg="white", fg="#B42318", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=680)
+        message = tk.Label(frame, text="", bg="white", fg=C["danger"], font=("Segoe UI", 9), anchor="w", justify="left", wraplength=680)
         message.grid(row=5, column=0, columnspan=2, sticky="ew")
         frame.grid_rowconfigure(6, weight=1)
         actions = tk.Frame(frame, bg="white")
@@ -1502,37 +1967,61 @@ class VisitsTab(BaseTab):
         self.show_qr(result)
         self.refresh()
 
+    def reopen_qr(self):
+        visit_id = selected_id(self.tree)
+        if visit_id is None:
+            messagebox.showinfo("VisitFlow", "Chọn một lịch hẹn đã duyệt trước.")
+            return
+        row = next((item for item in self.rows if item.get("id") == visit_id), {})
+        if row and row.get("status") not in ("approved", "checked_in"):
+            messagebox.showinfo("VisitFlow", "Chỉ mở lại được mã QR của lịch đã duyệt hoặc khách đang ở trong tòa nhà.")
+            return
+        if not messagebox.askyesno(
+            "Mở lại mã QR",
+            "Hệ thống sẽ cấp mã QR mới cho lượt này.\nMã cũ (nếu khách đang giữ) sẽ không còn dùng được.\n\nTiếp tục?",
+            parent=self.winfo_toplevel(),
+        ):
+            return
+        try:
+            result = self.api.post(f"/api/visits/{visit_id}/reissue-qr", {})
+        except ApiError as exc:
+            show_api_error(exc)
+            return
+        self.show_qr(result)
+        self.refresh()
+
     def show_qr(self, result):
         visit = result["visit"]
-        win, frame = open_form_dialog(
-            self, "Mã QR khách", "Lượt đã được phê duyệt · xuất trình mã khi đến cổng.", (640, 720)
-        )
+        reissued = bool(result.get("reissued"))
+        subtitle = ("Đã cấp lại mã mới · mã cũ không còn dùng được." if reissued
+                    else "Lượt đã được phê duyệt · xuất trình mã khi đến cổng.")
+        win, frame = open_form_dialog(self, "Mã QR khách", subtitle, (640, 720))
         frame.grid_columnconfigure(0, weight=1)
         valid_until = "Theo thời hạn lịch hẹn"
         try:
             valid_until = (datetime.fromisoformat(visit["scheduled_end"]) + timedelta(hours=2)).astimezone().strftime("%d/%m/%Y · %H:%M")
         except (KeyError, TypeError, ValueError):
             pass
-        badge = tk.Label(frame, text="●  MÃ ĐANG CÓ HIỆU LỰC", bg="#E5F7EE", fg="#087253", font=("Segoe UI", 8, "bold"), padx=10, pady=6)
+        badge = tk.Label(frame, text="●  MÃ ĐANG CÓ HIỆU LỰC", bg=C["success_soft"], fg=C["success"], font=("Segoe UI", 8, "bold"), padx=10, pady=6)
         badge.grid(row=0, column=0, sticky="w", pady=(0, 8))
-        tk.Label(frame, text=visit.get("guest_name", "Khách"), bg="white", fg="#15253B", font=("Segoe UI", 17, "bold")).grid(row=1, column=0, sticky="w")
+        tk.Label(frame, text=visit.get("guest_name", "Khách"), bg="white", fg=C["text"], font=("Segoe UI", 17, "bold")).grid(row=1, column=0, sticky="w")
         schedule = f"{format_local_datetime(visit.get('scheduled_start', ''))}  →  {format_local_datetime(visit.get('scheduled_end', ''))}"
-        tk.Label(frame, text=f"{visit.get('host_name', 'Người chủ trì')}  ·  {schedule}", bg="white", fg="#63748A", font=("Segoe UI", 8), anchor="w", wraplength=520).grid(row=2, column=0, sticky="w", pady=(3, 8))
-        info = tk.Frame(frame, bg="#F2F6FC", padx=10, pady=8)
+        tk.Label(frame, text=f"{visit.get('host_name', 'Người chủ trì')}  ·  {schedule}", bg="white", fg=C["muted"], font=("Segoe UI", 8), anchor="w", wraplength=520).grid(row=2, column=0, sticky="w", pady=(3, 8))
+        info = tk.Frame(frame, bg=C["surface_alt"], padx=10, pady=8)
         info.grid(row=3, column=0, sticky="ew", pady=(0, 10))
-        tk.Label(info, text=f"Hiệu lực đến  {valid_until}", bg="#F2F6FC", fg="#365898", font=("Segoe UI", 8, "bold")).pack(side="left")
+        tk.Label(info, text=f"Hiệu lực đến  {valid_until}", bg=C["surface_alt"], fg=C["primary_hover"], font=("Segoe UI", 8, "bold")).pack(side="left")
         area_text = visit.get("access_area") or visit.get("site_name") or "Không có khu vực"
-        tk.Label(info, text=f"{visit.get('visitor_count', 1)} khách  ·  {area_text}", bg="#F2F6FC", fg="#63748A", font=("Segoe UI", 8), wraplength=260).pack(side="right")
+        tk.Label(info, text=f"{visit.get('visitor_count', 1)} khách  ·  {area_text}", bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 8), wraplength=260).pack(side="right")
         raw = base64.b64decode(result["qr_image_data_uri"].split(",", 1)[1])
-        image = Image.open(io.BytesIO(raw)).resize((280, 280), Image.Resampling.NEAREST)
+        image = Image.open(io.BytesIO(raw)).resize((232, 232), Image.Resampling.NEAREST)
         photo = ImageTk.PhotoImage(image)
-        qr_card = tk.Frame(frame, bg="#F8FAFD", padx=12, pady=12, highlightthickness=1, highlightbackground="#E7EDF4")
+        qr_card = make_card(frame, padx=6, pady=6, style="Flat.TFrame")
         qr_card.grid(row=4, column=0, sticky="n", pady=(0, 10))
         image_label = tk.Label(qr_card, image=photo, bg="white", borderwidth=0)
         image_label.image = photo
         image_label.pack()
         token = result["qr_token"]
-        tk.Label(frame, text="MÃ DỰ PHÒNG", bg="white", fg="#65758A", font=("Segoe UI", 8, "bold")).grid(row=5, column=0, sticky="w", pady=(0, 4))
+        tk.Label(frame, text="MÃ DỰ PHÒNG", bg="white", fg=C["muted"], font=("Segoe UI", 8, "bold")).grid(row=5, column=0, sticky="w", pady=(0, 4))
         token_line = tk.Frame(frame, bg="white")
         token_line.grid(row=6, column=0, sticky="ew")
         token_line.grid_columnconfigure(0, weight=1)
@@ -1540,7 +2029,7 @@ class VisitsTab(BaseTab):
         token_entry.grid(row=0, column=0, sticky="ew")
         token_entry.insert(0, token)
         token_entry.configure(state="readonly")
-        status = tk.Label(frame, text="Giữ mã này riêng và chỉ chia sẻ với khách đã được duyệt.", bg="white", fg="#8793A4", font=("Segoe UI", 8), anchor="w", wraplength=520)
+        status = tk.Label(frame, text="Giữ mã này riêng và chỉ chia sẻ với khách đã được duyệt.", bg="white", fg=C["subtle"], font=("Segoe UI", 8), anchor="w", wraplength=520)
         status.grid(row=7, column=0, sticky="ew", pady=(7, 0))
 
         def save():
@@ -1550,14 +2039,14 @@ class VisitsTab(BaseTab):
                     with open(path, "wb") as file:
                         file.write(raw)
                 except OSError as exc:
-                    status.configure(text=f"Không thể lưu ảnh QR: {exc}", fg="#B42318")
+                    status.configure(text=f"Không thể lưu ảnh QR: {exc}", fg=C["danger"])
                     return
-                status.configure(text=f"Đã lưu ảnh QR: {path}", fg="#087253")
+                status.configure(text=f"Đã lưu ảnh QR: {path}", fg=C["success"])
 
         def copy_token():
             win.clipboard_clear()
             win.clipboard_append(token)
-            status.configure(text="Đã sao chép mã dự phòng.", fg="#087253")
+            status.configure(text="Đã sao chép mã dự phòng.", fg=C["success"])
 
         actions = tk.Frame(frame, bg="white")
         actions.grid(row=8, column=0, sticky="ew", pady=(12, 0))
@@ -1598,26 +2087,18 @@ class GuestsTab(BaseTab):
         self.rows = []
         self.visible_rows = []
         self.search_var = tk.StringVar()
-        self.heading("Khách", "Quản lý hồ sơ khách và thông tin liên hệ.")
-        toolbar = ttk.Frame(self)
-        toolbar.pack(fill="x", pady=(0, 10))
-        ttk.Button(toolbar, text="Thêm khách", command=self.create_guest, style="Primary.TButton").pack(side="left")
-        ttk.Button(toolbar, text="Sửa khách", command=self.edit_guest).pack(side="left", padx=6)
+        header_actions, toolbar, filters, self.result_count, body = make_list_page(
+            self, "Khách", "Quản lý hồ sơ khách và thông tin liên hệ.", "Tìm tên, điện thoại, email, đơn vị…")
+        ttk.Button(header_actions, text="＋  Thêm khách", command=self.create_guest, style="Primary.TButton").pack(side="right")
+        ttk.Button(header_actions, text="⭳  Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="right", padx=(0, 8))
+        ttk.Button(header_actions, text="↻  Làm mới", command=self.refresh, style="Quiet.TButton").pack(side="right", padx=(0, 8))
+        tk.Label(toolbar, text="Khách đã chọn", bg=C["bg"], fg=C["muted"], font=(FONT, 9)).pack(side="left", padx=(0, 10))
+        ttk.Button(toolbar, text="✎  Sửa khách", command=self.edit_guest).pack(side="left")
         if role in ("admin", "receptionist"):
-            ttk.Button(toolbar, text="Xóa khách", command=self.delete_guest).pack(side="left")
-        ttk.Button(toolbar, text="Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="right", padx=(6, 0))
-        ttk.Button(toolbar, text="Làm mới", command=self.refresh).pack(side="right")
-        filters = tk.Frame(self, bg="white", padx=12, pady=9, highlightthickness=1, highlightbackground="#E0E6EE")
-        filters.pack(fill="x", pady=(0, 10))
-        tk.Label(filters, text="TÌM KHÁCH", bg="white", fg="#68778B", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 9))
-        search = ttk.Entry(filters, textvariable=self.search_var, width=42)
-        search.pack(side="left", fill="x", expand=True)
-        search.bind("<Escape>", lambda _event: self.search_var.set(""))
-        self.result_count = tk.Label(filters, text="", bg="white", fg="#8793A4", font=("Segoe UI", 8))
-        self.result_count.pack(side="right", padx=(10, 0))
+            ttk.Button(toolbar, text="Xóa khách", command=self.delete_guest, style="Danger.TButton").pack(side="left", padx=(6, 0))
         self.search_var.trace_add("write", lambda *_args: self.render_rows())
-        self.tree = make_tree(self, ("name", "phone", "document", "email", "organization", "updated"),
-                              ("Họ tên", "Điện thoại", "Giấy tờ", "Email", "Đơn vị", "Cập nhật"), (190, 130, 125, 190, 170, 170))
+        self.tree = make_tree(body, ("name", "phone", "document", "email", "organization", "updated"),
+                              ("Họ tên", "Điện thoại", "Giấy tờ", "Email", "Đơn vị", "Cập nhật"), (190, 130, 125, 190, 170, 150))
         self.refresh()
 
     def refresh(self):
@@ -1639,6 +2120,7 @@ class GuestsTab(BaseTab):
             document = f"{document_type} ···· {row['document_last4']}" if row.get("document_last4") else "—"
             self.tree.insert("", "end", iid=str(row["id"]), values=(row["full_name"], row["phone"], document, row["email"], row["organization"], format_local_datetime(row["updated_at"])), tags=("even" if index % 2 == 0 else "odd",))
         self.result_count.configure(text=f"{len(self.visible_rows)} khách")
+        show_empty(self.tree, not self.visible_rows, "Chưa có hồ sơ khách phù hợp")
 
     def export_csv(self):
         export_records_csv(
@@ -1691,10 +2173,10 @@ class GuestsTab(BaseTab):
         note = tk.Label(
             frame,
             text="Thông tin có dấu * là bắt buộc. Dữ liệu giấy tờ được giới hạn ở 4 số cuối.",
-            bg="#F2F6FC", fg="#5D6E83", font=("Segoe UI", 8), anchor="w", padx=11, pady=9
+            bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 8), anchor="w", padx=11, pady=9
         )
         note.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-        message = tk.Label(frame, text="", bg="white", fg="#B42318", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=650)
+        message = tk.Label(frame, text="", bg="white", fg=C["danger"], font=("Segoe UI", 9), anchor="w", justify="left", wraplength=650)
         message.grid(row=4, column=0, columnspan=2, sticky="ew")
         frame.grid_rowconfigure(5, weight=1)
         actions = tk.Frame(frame, bg="white")
@@ -1778,75 +2260,74 @@ class QRAccessPanel(ttk.Frame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        mode_bar = tk.Frame(self, bg="#E8EEF6", padx=4, pady=4)
-        mode_bar.grid(row=0, column=0, sticky="w", pady=(0, 10))
-        mode_button_style = {"relief": "flat", "bd": 0, "highlightthickness": 0, "font": ("Segoe UI", 9, "bold"), "padx": 16, "pady": 9, "cursor": "hand2"}
-        self.manual_mode_button = tk.Button(mode_bar, text="▦  QR thủ công / đầu đọc", command=lambda: self.show_mode("manual"), **mode_button_style)
+        mode_bar = ttk.Frame(self, style="Pill.TFrame", padding=(7, 6))
+        mode_bar.grid(row=0, column=0, sticky="w", pady=(0, 14))
+        self.manual_mode_button = ttk.Button(mode_bar, text="▦  QR thủ công / đầu đọc", command=lambda: self.show_mode("manual"), style="Mode.Seg.TButton", cursor="hand2")
         self.manual_mode_button.pack(side="left", padx=(0, 3))
-        self.camera_mode_button = tk.Button(mode_bar, text="◉  Camera trực tiếp", command=lambda: self.show_mode("camera"), **mode_button_style)
+        self.camera_mode_button = ttk.Button(mode_bar, text="◉  Camera trực tiếp", command=lambda: self.show_mode("camera"), style="Mode.Seg.TButton", cursor="hand2")
         self.camera_mode_button.pack(side="left")
 
-        self.page_host = tk.Frame(self, bg="#F3F6FA")
+        self.page_host = tk.Frame(self, bg=C["bg"])
         self.page_host.grid(row=1, column=0, sticky="nsew")
         self.page_host.grid_columnconfigure(0, weight=1)
         self.page_host.grid_rowconfigure(0, weight=1)
-        self.manual_page = tk.Frame(self.page_host, bg="#F3F6FA")
-        self.camera_page = tk.Frame(self.page_host, bg="#F3F6FA")
+        self.manual_page = tk.Frame(self.page_host, bg=C["bg"])
+        self.camera_page = tk.Frame(self.page_host, bg=C["bg"])
         self.manual_page.grid(row=0, column=0, sticky="nsew")
         self.camera_page.grid(row=0, column=0, sticky="nsew")
         self.bind("<Destroy>", self._on_destroy, add="+")
         self.bind("<Unmap>", self._on_unmap, add="+")
         self._make_manual_page()
         self._make_camera_page()
-        self.result_card = tk.Frame(self, bg="#EAF1FF", padx=14, pady=11)
+        self.result_card = tk.Frame(self, bg=C["primary_soft"], padx=16, pady=11)
         self.result_card.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        self.result_mark = tk.Label(self.result_card, text="●", bg="#EAF1FF", fg="#365898", font=("Segoe UI", 9, "bold"))
+        self.result_mark = tk.Label(self.result_card, text="●", bg=C["primary_soft"], fg=C["primary_hover"], font=("Segoe UI", 9, "bold"))
         self.result_mark.pack(side="left", padx=(0, 9))
-        self.result = tk.Label(self.result_card, text="Sẵn sàng ghi nhận lượt khách.", bg="#EAF1FF", fg="#365898", font=("Segoe UI", 9, "bold"), anchor="w", justify="left", wraplength=1000)
+        self.result = tk.Label(self.result_card, text="Sẵn sàng ghi nhận lượt khách.", bg=C["primary_soft"], fg=C["primary_hover"], font=("Segoe UI", 9, "bold"), anchor="w", justify="left", wraplength=1000)
         self.result.pack(side="left", fill="x", expand=True)
         self.show_mode("manual")
 
     def _make_manual_page(self):
-        card = tk.Frame(self.manual_page, bg="white", padx=20, pady=18, highlightthickness=1, highlightbackground="#E0E6EE")
+        card = make_card(self.manual_page, padx=20, pady=18)
         card.pack(fill="both", expand=True)
         card.grid_columnconfigure(0, minsize=250)
         card.grid_columnconfigure(1, weight=1)
         card.grid_rowconfigure(0, weight=1)
 
-        controls = tk.Frame(card, bg="#F5F8FC", padx=16, pady=16, highlightthickness=1, highlightbackground="#E2E8F0")
+        controls = make_card(card, padx=15, pady=15, style="Soft.TFrame")
         controls.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
-        qr_mark = tk.Canvas(controls, width=72, height=72, bg="#EAF1FF", highlightthickness=0)
+        qr_mark = tk.Canvas(controls, width=72, height=72, bg=C["primary_soft"], highlightthickness=0)
         qr_mark.pack(anchor="w", pady=(0, 16))
         for x, y in ((10, 10), (42, 10), (10, 42)):
-            qr_mark.create_rectangle(x, y, x + 20, y + 20, outline="#3159B7", width=3)
-            qr_mark.create_rectangle(x + 6, y + 6, x + 14, y + 14, fill="#3159B7", outline="")
-        qr_mark.create_rectangle(42, 42, 62, 62, fill="#3159B7", outline="")
-        tk.Label(controls, text="GHI NHẬN LƯỢT KHÁCH", bg="#F5F8FC", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 10))
+            qr_mark.create_rectangle(x, y, x + 20, y + 20, outline=C["primary"], width=3)
+            qr_mark.create_rectangle(x + 6, y + 6, x + 14, y + 14, fill=C["primary"], outline="")
+        qr_mark.create_rectangle(42, 42, 62, 62, fill=C["primary"], outline="")
+        tk.Label(controls, text="GHI NHẬN LƯỢT KHÁCH", bg=C["surface_alt"], fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 10))
         ttk.Button(controls, text="✓  Xác nhận check-in", command=lambda: self.submit("check-in"), style="Primary.TButton").pack(fill="x", pady=(0, 8))
         ttk.Button(controls, text="↩  Xác nhận check-out", command=lambda: self.submit("check-out"), style="Quiet.TButton").pack(fill="x")
-        tk.Frame(controls, bg="#DCE4EE", height=1).pack(fill="x", pady=14)
-        tk.Label(controls, text="Mã QR chứa chuỗi ngẫu nhiên và chỉ dùng cho lượt khách hợp lệ.", bg="#F5F8FC", fg="#77869A", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=210).pack(fill="x", anchor="w")
+        tk.Frame(controls, bg=C["border"], height=1).pack(fill="x", pady=14)
+        tk.Label(controls, text="Mã QR chứa chuỗi ngẫu nhiên và chỉ dùng cho lượt khách hợp lệ.", bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 8), anchor="w", justify="left", wraplength=210).pack(fill="x", anchor="w")
 
         form = tk.Frame(card, bg="white")
         form.grid(row=0, column=1, sticky="nsew", padx=(8, 4), pady=6)
-        tk.Label(form, text="ĐỌC MÃ QR", bg="white", fg="#3159B7", font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        tk.Label(form, text="Nhập mã hoặc dùng đầu đọc", bg="white", fg="#16263C", font=("Segoe UI", 20, "bold")).pack(anchor="w", pady=(4, 3))
-        tk.Label(form, text="Đầu đọc QR USB hoạt động như bàn phím. Bạn cũng có thể dán mã vào ô bên dưới.", bg="white", fg="#77869A", font=("Segoe UI", 9), wraplength=800, justify="left").pack(anchor="w", pady=(0, 22))
-        tk.Label(form, text="MÃ QR CỦA KHÁCH", bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 7))
+        tk.Label(form, text="ĐỌC MÃ QR", bg="white", fg=C["primary"], font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        tk.Label(form, text="Nhập mã hoặc dùng đầu đọc", bg="white", fg=C["text"], font=("Segoe UI", 20, "bold")).pack(anchor="w", pady=(4, 3))
+        tk.Label(form, text="Đầu đọc QR USB hoạt động như bàn phím. Bạn cũng có thể dán mã vào ô bên dưới.", bg="white", fg=C["muted"], font=("Segoe UI", 9), wraplength=800, justify="left").pack(anchor="w", pady=(0, 22))
+        tk.Label(form, text="MÃ QR CỦA KHÁCH", bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 7))
         token_line = tk.Frame(form, bg="white")
         token_line.pack(fill="x")
         self.token = ttk.Entry(token_line, font=("Consolas", 14))
         self.token.pack(side="left", fill="x", expand=True, ipady=10)
         ttk.Button(token_line, text="Dán mã", command=self.paste_token, style="Quiet.TButton").pack(side="left", padx=(9, 0), ipady=4)
         ttk.Button(token_line, text="Xóa", command=lambda: self.token.delete(0, "end"), style="Quiet.TButton").pack(side="left", padx=(6, 0), ipady=4)
-        tk.Label(form, text="Sau khi nhập mã, chọn check-in hoặc check-out ở bảng thao tác bên trái.", bg="white", fg="#8793A4", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=800).pack(anchor="w", pady=(9, 18))
-        tk.Frame(form, bg="#E7EDF5", height=1).pack(fill="x", pady=(0, 14))
-        tk.Label(form, text="BẢO MẬT", bg="white", fg="#087253", font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        tk.Label(form, text="VisitFlow không hiển thị hay lưu toàn bộ số giấy tờ trong mã QR. Chỉ trạng thái lượt ra vào được ghi vào lịch sử.", bg="white", fg="#77869A", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=800).pack(anchor="w", pady=(4, 0))
+        tk.Label(form, text="Sau khi nhập mã, chọn check-in hoặc check-out ở bảng thao tác bên trái.", bg="white", fg=C["subtle"], font=("Segoe UI", 8), anchor="w", justify="left", wraplength=800).pack(anchor="w", pady=(9, 18))
+        tk.Frame(form, bg=C["border"], height=1).pack(fill="x", pady=(0, 14))
+        tk.Label(form, text="BẢO MẬT", bg="white", fg=C["success"], font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        tk.Label(form, text="VisitFlow không hiển thị hay lưu toàn bộ số giấy tờ trong mã QR. Chỉ trạng thái lượt ra vào được ghi vào lịch sử.", bg="white", fg=C["muted"], font=("Segoe UI", 8), anchor="w", justify="left", wraplength=800).pack(anchor="w", pady=(4, 0))
         self.token.bind("<Return>", lambda _event: self.submit("check-in"))
 
     def _make_camera_page(self):
-        card = tk.Frame(self.camera_page, bg="white", padx=20, pady=18, highlightthickness=1, highlightbackground="#E0E6EE")
+        card = make_card(self.camera_page, padx=20, pady=18)
         card.pack(fill="both", expand=True)
         card.grid_columnconfigure(0, minsize=250)
         card.grid_columnconfigure(1, weight=1)
@@ -1855,22 +2336,22 @@ class QRAccessPanel(ttk.Frame):
         top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
         text_block = tk.Frame(top, bg="white")
         text_block.pack(side="left", fill="x", expand=True)
-        tk.Label(text_block, text="QUÉT TỰ ĐỘNG", bg="white", fg="#3159B7", font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        tk.Label(text_block, text="Mở camera", bg="white", fg="#16263C", font=("Segoe UI", 20, "bold")).pack(anchor="w", pady=(3, 0))
-        self.camera_status = tk.Label(top, text="●  CHƯA BẬT", bg="#F1F4F8", fg="#68778B", font=("Segoe UI", 8, "bold"), padx=10, pady=6)
+        tk.Label(text_block, text="QUÉT TỰ ĐỘNG", bg="white", fg=C["primary"], font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        tk.Label(text_block, text="Mở camera", bg="white", fg=C["text"], font=("Segoe UI", 20, "bold")).pack(anchor="w", pady=(3, 0))
+        self.camera_status = tk.Label(top, text="●  CHƯA BẬT", bg=C["bg"], fg=C["muted"], font=("Segoe UI", 8, "bold"), padx=10, pady=6)
         self.camera_status.pack(side="right", anchor="n")
-        controls = tk.Frame(card, bg="#F5F8FC", padx=16, pady=16, highlightthickness=1, highlightbackground="#E2E8F0")
+        controls = make_card(card, padx=15, pady=15, style="Soft.TFrame")
         controls.grid(row=1, column=0, sticky="nsew", padx=(0, 14))
-        tk.Label(controls, text="THAO TÁC", bg="#F5F8FC", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 10))
+        tk.Label(controls, text="THAO TÁC", bg=C["surface_alt"], fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 10))
         self.camera_checkin_button = ttk.Button(controls, text="📷  Mở camera · check-in", command=lambda: self.scan("check-in"), style="Primary.TButton")
         self.camera_checkin_button.pack(fill="x", pady=(0, 8))
         self.camera_checkout_button = ttk.Button(controls, text="📷  Mở camera · check-out", command=lambda: self.scan("check-out"), style="Quiet.TButton")
         self.camera_checkout_button.pack(fill="x", pady=(0, 8))
         self.camera_stop_button = ttk.Button(controls, text="■  Dừng quét", command=self.stop_camera, style="Quiet.TButton", state="disabled")
         self.camera_stop_button.pack(fill="x")
-        tk.Frame(controls, bg="#DCE4EE", height=1).pack(fill="x", pady=14)
-        tk.Label(controls, text="Camera chỉ bật sau khi chọn thao tác. Đưa QR vào giữa khung hình; quét sẽ tự dừng sau khi nhận mã.", bg="#F5F8FC", fg="#77869A", font=("Segoe UI", 8), anchor="w", justify="left", wraplength=210).pack(fill="x", anchor="w")
-        self.camera_canvas = tk.Canvas(card, height=360, bg="#102236", highlightthickness=0)
+        tk.Frame(controls, bg=C["border"], height=1).pack(fill="x", pady=14)
+        tk.Label(controls, text="Camera chỉ bật sau khi chọn thao tác. Đưa QR vào giữa khung hình; quét sẽ tự dừng sau khi nhận mã.", bg=C["surface_alt"], fg=C["muted"], font=("Segoe UI", 8), anchor="w", justify="left", wraplength=210).pack(fill="x", anchor="w")
+        self.camera_canvas = tk.Canvas(card, height=360, bg=C["navy"], highlightthickness=0)
         self.camera_canvas.grid(row=1, column=1, sticky="nsew")
         self.camera_canvas.bind("<Configure>", lambda _event: self._draw_camera_idle())
         self._draw_camera_idle()
@@ -1884,23 +2365,23 @@ class QRAccessPanel(ttk.Frame):
         height = max(220, canvas.winfo_height())
         cx, cy = width / 2, height / 2
         size = min(54, height * 0.22)
-        color = "#58D6A5"
+        color = "#34D399"
         for x, y, sx, sy in ((cx-size, cy-size, 1, 1), (cx+size, cy-size, -1, 1), (cx-size, cy+size, 1, -1), (cx+size, cy+size, -1, -1)):
             canvas.create_line(x, y, x + sx * 24, y, fill=color, width=3)
             canvas.create_line(x, y, x, y + sy * 24, fill=color, width=3)
-        canvas.create_text(cx, 34, text="CAMERA QR", fill="#D6E1ED", font=("Segoe UI", 9, "bold"))
-        canvas.create_text(cx, height - 28, text="Chọn check-in hoặc check-out để bắt đầu quét", fill="#D6E1ED", font=("Segoe UI", 8))
+        canvas.create_text(cx, 34, text="CAMERA QR", fill=C["border_strong"], font=("Segoe UI", 9, "bold"))
+        canvas.create_text(cx, height - 28, text="Chọn check-in hoặc check-out để bắt đầu quét", fill=C["border_strong"], font=("Segoe UI", 8))
         canvas.create_oval(cx-5, cy-5, cx+5, cy+5, fill=color, outline="")
 
     def _update_camera_controls(self):
         if self.camera_running:
             action_label = "CHECK-IN" if self.camera_action == "check-in" else "CHECK-OUT"
-            self.camera_status.configure(text=f"●  ĐANG QUÉT · {action_label}", bg="#E5F7EE", fg="#087253")
+            self.camera_status.configure(text=f"●  ĐANG QUÉT · {action_label}", bg=C["success_soft"], fg=C["success"])
             self.camera_checkin_button.configure(state="disabled")
             self.camera_checkout_button.configure(state="disabled")
             self.camera_stop_button.configure(state="normal")
         else:
-            self.camera_status.configure(text="●  CHƯA BẬT", bg="#F1F4F8", fg="#68778B")
+            self.camera_status.configure(text="●  CHƯA BẬT", bg=C["bg"], fg=C["muted"])
             self.camera_checkin_button.configure(state="normal")
             self.camera_checkout_button.configure(state="normal")
             self.camera_stop_button.configure(state="disabled")
@@ -1912,16 +2393,9 @@ class QRAccessPanel(ttk.Frame):
             self.stop_camera()
         self.active_mode = mode
         (self.manual_page if mode == "manual" else self.camera_page).tkraise()
-        self.manual_mode_button.configure(
-            bg="#3159B7" if mode == "manual" else "#E8EEF6",
-            fg="white" if mode == "manual" else "#52647A",
-            activebackground="#264A9E" if mode == "manual" else "#DCE5F0",
-        )
-        self.camera_mode_button.configure(
-            bg="#3159B7" if mode == "camera" else "#E8EEF6",
-            fg="white" if mode == "camera" else "#52647A",
-            activebackground="#264A9E" if mode == "camera" else "#DCE5F0",
-        )
+        for button, key in ((self.manual_mode_button, "manual"), (self.camera_mode_button, "camera")):
+            active = mode == key
+            set_button_style(button, "Mode.SegOn.TButton" if active else "Mode.Seg.TButton")
 
     def _on_destroy(self, event):
         if event.widget is self and self.camera_running:
@@ -2053,7 +2527,7 @@ class QRAccessPanel(ttk.Frame):
             self.camera_canvas.create_image(0, 0, image=self.camera_photo, anchor="nw")
             size = min(58, canvas_height * 0.22, canvas_width * 0.16)
             corner = max(14, size * 0.45)
-            color = "#58D6A5"
+            color = "#34D399"
             for x, y, sx, sy in ((cx-size, cy-size, 1, 1), (cx+size, cy-size, -1, 1), (cx-size, cy+size, 1, -1), (cx+size, cy+size, -1, -1)):
                 self.camera_canvas.create_line(x, y, x + sx * corner, y, fill=color, width=3)
                 self.camera_canvas.create_line(x, y, x, y + sy * corner, fill=color, width=3)
@@ -2082,11 +2556,14 @@ class QRAccessPanel(ttk.Frame):
 
     def _set_result(self, text, kind="info"):
         colors = {
-            "info": ("#EAF1FF", "#365898"),
-            "success": ("#E5F7EE", "#087253"),
-            "error": ("#FDEBE9", "#B42318"),
+            "info": (C["primary_soft"], C["primary_hover"]),
+            "success": (C["success_soft"], C["success"]),
+            "error": (C["danger_soft"], C["danger"]),
         }
         background, foreground = colors.get(kind, colors["info"])
+        mark = {"success": "✓", "error": "✕"}.get(kind, "●")
+        self.result_card.configure(bg=background)
+        self.result_mark.configure(text=mark, bg=background, fg=foreground)
         self.result.configure(text=text, bg=background, fg=foreground)
 
     def submit(self, action, token=None):
@@ -2100,6 +2577,12 @@ class QRAccessPanel(ttk.Frame):
         self.submit_token(action, token)
 
     def submit_token(self, action, token):
+        if len(token) < 20:
+            message = "Mã QR không hợp lệ. Hãy quét lại hoặc kiểm tra mã vừa nhập."
+            self._set_result(message, "error")
+            title = "Check-in không thành công" if action == "check-in" else "Check-out không thành công"
+            messagebox.showerror(title, message, parent=self.winfo_toplevel())
+            return
         prefix = "/api/kiosk" if self.kiosk else "/api"
         device = os.environ.get("COMPUTERNAME", "Kiosk" if self.kiosk else "Desktop")
         try:
@@ -2115,6 +2598,7 @@ class QRAccessPanel(ttk.Frame):
         if visit:
             message += f": {visit.get('guest_name', 'Khách')} · {visit.get('host_name', 'Người chủ trì')}"
         self._set_result(message, "success")
+        self._refresh_other_pages()
         title = "Check-in thành công" if action == "check-in" else "Check-out thành công"
         messagebox.showinfo(title, message, parent=self.winfo_toplevel())
         if self.token.get():
@@ -2123,11 +2607,23 @@ class QRAccessPanel(ttk.Frame):
                 self.token.focus_set()
 
 
+    def _refresh_other_pages(self):
+        """Keep the dashboard, appointments and history in step after a check-in or check-out."""
+        routes = getattr(self.winfo_toplevel(), "_visitflow_routes", {})
+        for title in ("Tổng quan", "Lịch hẹn", "Lịch sử ra vào"):
+            page = routes.get(title)
+            if page is not None and page.winfo_exists() and hasattr(page, "refresh"):
+                try:
+                    page.refresh(silent=True) if title == "Tổng quan" else page.refresh()
+                except ApiError:
+                    pass
+
+
 class KioskRegistrationTab(BaseTab):
     def __init__(self, parent, api):
         super().__init__(parent, api)
         self.heading("Đăng ký tại kiosk", "Khách gửi yêu cầu đến thăm; nhân viên chủ trì cần phê duyệt.")
-        self.form_frame = tk.Frame(self, bg="white", padx=24, pady=22, highlightthickness=1, highlightbackground="#E0E6EE")
+        self.form_frame = make_card(self, padx=24, pady=22)
         self.form_frame.pack(anchor="nw", fill="x")
         self.form_frame.grid_columnconfigure(0, weight=1, uniform="kiosk_form")
         self.form_frame.grid_columnconfigure(1, weight=1, uniform="kiosk_form")
@@ -2143,75 +2639,75 @@ class KioskRegistrationTab(BaseTab):
             row, column = divmod(index, 2)
             field = tk.Frame(self.form_frame, bg="white")
             field.grid(row=row, column=column, sticky="ew", padx=(0, 10) if column == 0 else (10, 0), pady=(8, 4))
-            tk.Label(field, text=label, bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
+            tk.Label(field, text=label, bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
             entry = ttk.Entry(field)
             entry.pack(fill="x")
             self.fields[key] = entry
         purpose_field = tk.Frame(self.form_frame, bg="white")
         purpose_field.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 4))
-        tk.Label(purpose_field, text="Mục đích đến thăm", bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
+        tk.Label(purpose_field, text="Mục đích đến thăm", bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
         purpose_entry = ttk.Entry(purpose_field)
         purpose_entry.pack(fill="x")
         self.fields["purpose"] = purpose_entry
         area_field = tk.Frame(self.form_frame, bg="white")
         area_field.grid(row=3, column=0, sticky="ew", padx=(0, 10), pady=(8, 4))
-        tk.Label(area_field, text="Tầng / khu vực", bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
+        tk.Label(area_field, text="Tầng / khu vực", bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
         area_entry = ttk.Entry(area_field)
         area_entry.pack(fill="x")
         self.fields["access_area"] = area_entry
         count_field = tk.Frame(self.form_frame, bg="white")
         count_field.grid(row=3, column=1, sticky="ew", padx=(10, 0), pady=(8, 4))
-        tk.Label(count_field, text="Tổng số khách", bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
+        tk.Label(count_field, text="Tổng số khách", bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
         self.visitor_count_var = tk.StringVar(value="1")
         count_entry = ttk.Spinbox(count_field, from_=1, to=1000, textvariable=self.visitor_count_var)
         count_entry.pack(fill="x")
         self.fields["visitor_count"] = count_entry
         host_field = tk.Frame(self.form_frame, bg="white")
         host_field.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 4))
-        tk.Label(host_field, text="Nhân viên cần gặp", bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
+        tk.Label(host_field, text="Nhân viên cần gặp", bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
         self.host_var = tk.StringVar(value=next(iter(self.host_map), ""))
         self.host_combo = ttk.Combobox(host_field, textvariable=self.host_var, values=list(self.host_map), state="readonly")
         self.host_combo.pack(fill="x")
-        self.form_message = tk.Label(self.form_frame, text="Thông tin sẽ được gửi đến người chủ trì để phê duyệt.", bg="white", fg="#718096", font=("Segoe UI", 8), anchor="w")
+        self.form_message = tk.Label(self.form_frame, text="Thông tin sẽ được gửi đến người chủ trì để phê duyệt.", bg="white", fg=C["muted"], font=("Segoe UI", 8), anchor="w")
         self.form_message.grid(row=5, column=0, sticky="ew", pady=(10, 0))
-        ttk.Button(self.form_frame, text="Gửi yêu cầu đến thăm", command=self.submit, style="Primary.TButton").grid(row=5, column=1, sticky="e", pady=(10, 0))
+        ttk.Button(self.form_frame, text="Gửi yêu cầu đến thăm  →", command=self.submit, style="Primary.TButton").grid(row=5, column=1, sticky="e", pady=(12, 0), ipadx=8, ipady=4)
         if not self.host_map:
-            self.form_message.configure(text="Chưa có nhân viên chủ trì trong hệ thống.", fg="#B42318")
+            self.form_message.configure(text="Chưa có nhân viên chủ trì trong hệ thống.", fg=C["danger"])
 
     def submit(self):
         if not self.host_map:
-            self.form_message.configure(text="Chưa có nhân viên chủ trì để chọn.", fg="#B42318")
+            self.form_message.configure(text="Chưa có nhân viên chủ trì để chọn.", fg=C["danger"])
             return
         if len(self.fields["full_name"].get().strip()) < 2:
-            self.form_message.configure(text="Nhập họ tên gồm ít nhất 2 ký tự.", fg="#B42318")
+            self.form_message.configure(text="Nhập họ tên gồm ít nhất 2 ký tự.", fg=C["danger"])
             self.fields["full_name"].focus_set()
             return
         if sum(char.isdigit() for char in self.fields["phone"].get()) < 6:
-            self.form_message.configure(text="Số điện thoại cần có ít nhất 6 chữ số.", fg="#B42318")
+            self.form_message.configure(text="Số điện thoại cần có ít nhất 6 chữ số.", fg=C["danger"])
             self.fields["phone"].focus_set()
             return
         if len(self.fields["purpose"].get().strip()) < 2:
-            self.form_message.configure(text="Nhập mục đích đến thăm.", fg="#B42318")
+            self.form_message.configure(text="Nhập mục đích đến thăm.", fg=C["danger"])
             self.fields["purpose"].focus_set()
             return
         payload = {key: widget.get().strip() for key, widget in self.fields.items()}
         try:
             payload["visitor_count"] = int(payload["visitor_count"])
         except ValueError:
-            self.form_message.configure(text="Số khách phải là số nguyên từ 1 đến 1000.", fg="#B42318")
+            self.form_message.configure(text="Số khách phải là số nguyên từ 1 đến 1000.", fg=C["danger"])
             self.fields["visitor_count"].focus_set()
             return
         if not 1 <= payload["visitor_count"] <= 1000:
-            self.form_message.configure(text="Số khách phải từ 1 đến 1000.", fg="#B42318")
+            self.form_message.configure(text="Số khách phải từ 1 đến 1000.", fg=C["danger"])
             self.fields["visitor_count"].focus_set()
             return
         payload["host_user_id"] = self.host_map[self.host_var.get()]
         try:
             result = self.api.post("/api/kiosk/visits", payload)
         except ApiError as exc:
-            self.form_message.configure(text=str(exc), fg="#B42318")
+            self.form_message.configure(text=str(exc), fg=C["danger"])
             return
-        self.form_message.configure(text=result["message"], fg="#087253")
+        self.form_message.configure(text=result["message"], fg=C["success"])
         for widget in self.fields.values():
             widget.delete(0, "end")
         self.visitor_count_var.set("1")
@@ -2224,25 +2720,17 @@ class HistoryTab(BaseTab):
         self.visible_rows = []
         self.search_var = tk.StringVar()
         self.event_var = tk.StringVar(value="Tất cả sự kiện")
-        self.heading("Lịch sử ra vào", "Các sự kiện check-in/check-out đã ghi nhận.")
-        toolbar = ttk.Frame(self)
-        toolbar.pack(fill="x", pady=(0, 8))
-        ttk.Button(toolbar, text="Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="left")
-        ttk.Button(toolbar, text="Làm mới", command=self.refresh).pack(side="right")
-        filters = tk.Frame(self, bg="white", padx=12, pady=9, highlightthickness=1, highlightbackground="#E0E6EE")
-        filters.pack(fill="x", pady=(0, 10))
-        tk.Label(filters, text="TÌM SỰ KIỆN", bg="white", fg="#68778B", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 9))
-        search = ttk.Entry(filters, textvariable=self.search_var)
-        search.pack(side="left", fill="x", expand=True)
-        search.bind("<Escape>", lambda _event: self.search_var.set(""))
-        event_filter = ttk.Combobox(filters, textvariable=self.event_var, values=("Tất cả sự kiện", "Check-in", "Check-out"), state="readonly", width=15)
-        event_filter.pack(side="left", padx=(8, 0))
+        header_actions, toolbar, filters, self.result_count, body = make_list_page(
+            self, "Lịch sử ra vào", "Các sự kiện check-in/check-out đã ghi nhận.", "Tìm khách, chủ trì, thiết bị…")
+        toolbar.pack_forget()
+        ttk.Button(header_actions, text="⭳  Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="right")
+        ttk.Button(header_actions, text="↻  Làm mới", command=self.refresh, style="Quiet.TButton").pack(side="right", padx=(0, 8))
+        event_filter = ttk.Combobox(filters, textvariable=self.event_var, values=("Tất cả sự kiện", "Check-in", "Check-out"), state="readonly", width=16)
+        event_filter.pack(side="left", padx=(10, 0))
         event_filter.bind("<<ComboboxSelected>>", lambda _event: self.render_rows())
-        self.result_count = tk.Label(filters, text="", bg="white", fg="#8793A4", font=("Segoe UI", 8))
-        self.result_count.pack(side="right", padx=(10, 0))
         self.search_var.trace_add("write", lambda *_args: self.render_rows())
-        self.tree = make_tree(self, ("time", "type", "guest", "phone", "host", "purpose", "device"),
-                              ("Thời điểm (giờ địa phương)", "Sự kiện", "Khách", "Điện thoại", "Chủ trì", "Mục đích", "Thiết bị"), (190, 110, 160, 120, 160, 210, 120))
+        self.tree = make_tree(body, ("time", "type", "guest", "phone", "host", "purpose", "device"),
+                              ("Thời điểm", "Sự kiện", "Khách", "Điện thoại", "Chủ trì", "Mục đích", "Thiết bị"), (150, 120, 170, 120, 160, 200, 120))
         self.refresh()
 
     def refresh(self):
@@ -2269,9 +2757,11 @@ class HistoryTab(BaseTab):
         for item in self.tree.get_children():
             self.tree.delete(item)
         for index, row in enumerate(self.visible_rows):
-            event_label = "Check-in" if row["event_type"] == "check_in" else "Check-out"
+            check_in = row["event_type"] == "check_in"
+            event_label = "→  Check-in" if check_in else "←  Check-out"
             self.tree.insert("", "end", iid=str(row["id"]), values=(format_local_datetime(row["event_at"]), event_label, row["guest_name"], row["guest_phone"], row["host_name"], row["purpose"], row["device_name"]), tags=("even" if index % 2 == 0 else "odd",))
         self.result_count.configure(text=f"{len(self.visible_rows)} sự kiện")
+        show_empty(self.tree, not self.visible_rows, "Chưa có sự kiện ra vào")
 
     def export_csv(self):
         export_records_csv(
@@ -2290,28 +2780,21 @@ class UsersTab(BaseTab):
         self.visible_rows = []
         self.search_var = tk.StringVar()
         self.role_var = tk.StringVar(value="Tất cả vai trò")
-        self.heading("Nhân viên", "Tạo tài khoản và phân quyền truy cập.")
-        toolbar = ttk.Frame(self)
-        toolbar.pack(fill="x", pady=(0, 10))
-        ttk.Button(toolbar, text="Tạo tài khoản", command=self.create_user, style="Primary.TButton").pack(side="left")
-        ttk.Button(toolbar, text="Sửa / vô hiệu hóa", command=self.edit_user).pack(side="left", padx=6)
-        ttk.Button(toolbar, text="Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="right", padx=(6, 0))
-        ttk.Button(toolbar, text="Làm mới", command=self.refresh).pack(side="right")
-        filters = tk.Frame(self, bg="white", padx=12, pady=9, highlightthickness=1, highlightbackground="#E0E6EE")
-        filters.pack(fill="x", pady=(0, 10))
-        tk.Label(filters, text="TÌM NHÂN VIÊN", bg="white", fg="#68778B", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 9))
-        search = ttk.Entry(filters, textvariable=self.search_var)
-        search.pack(side="left", fill="x", expand=True)
-        search.bind("<Escape>", lambda _event: self.search_var.set(""))
+        header_actions, toolbar, filters, self.result_count, body = make_list_page(
+            self, "Nhân viên", "Tạo tài khoản và phân quyền truy cập.", "Tìm tên, tài khoản, email, phòng ban…")
+        ttk.Button(header_actions, text="＋  Tạo tài khoản", command=self.create_user, style="Primary.TButton").pack(side="right")
+        ttk.Button(header_actions, text="⭳  Xuất CSV", command=self.export_csv, style="Quiet.TButton").pack(side="right", padx=(0, 8))
+        ttk.Button(header_actions, text="↻  Làm mới", command=self.refresh, style="Quiet.TButton").pack(side="right", padx=(0, 8))
+        tk.Label(toolbar, text="Tài khoản đã chọn", bg=C["bg"], fg=C["muted"], font=(FONT, 9)).pack(side="left", padx=(0, 10))
+        ttk.Button(toolbar, text="✎  Sửa / vô hiệu hóa", command=self.edit_user).pack(side="left")
         roles = ["Tất cả vai trò", *ROLE_LABELS.values()]
         role_filter = ttk.Combobox(filters, textvariable=self.role_var, values=roles, state="readonly", width=19)
-        role_filter.pack(side="left", padx=(8, 0))
+        role_filter.pack(side="left", padx=(10, 0))
         role_filter.bind("<<ComboboxSelected>>", lambda _event: self.render_rows())
-        self.result_count = tk.Label(filters, text="", bg="white", fg="#8793A4", font=("Segoe UI", 8))
-        self.result_count.pack(side="right", padx=(10, 0))
         self.search_var.trace_add("write", lambda *_args: self.render_rows())
-        self.tree = make_tree(self, ("name", "username", "role", "department", "email", "active"),
-                              ("Họ tên", "Tài khoản", "Vai trò", "Phòng ban", "Email", "Hoạt động"), (190, 130, 160, 150, 200, 90))
+        self.tree = make_tree(body, ("name", "username", "role", "department", "email", "active"),
+                              ("Họ tên", "Tài khoản", "Vai trò", "Phòng ban", "Email", "Trạng thái"), (190, 130, 160, 150, 200, 110))
+        self.tree.tag_configure("inactive", foreground=C["subtle"])
         self.refresh()
 
     def refresh(self):
@@ -2338,8 +2821,9 @@ class UsersTab(BaseTab):
         for item in self.tree.get_children():
             self.tree.delete(item)
         for index, row in enumerate(self.visible_rows):
-            self.tree.insert("", "end", iid=str(row["id"]), values=(row["full_name"], row["username"], ROLE_LABELS.get(row["role"], row["role"]), row["department"], row["email"], "Có" if row["active"] else "Không"), tags=("even" if index % 2 == 0 else "odd",))
+            self.tree.insert("", "end", iid=str(row["id"]), values=(row["full_name"], row["username"], ROLE_LABELS.get(row["role"], row["role"]), row["department"], row["email"], "●  Hoạt động" if row["active"] else "○  Đã khóa"), tags=("even" if index % 2 == 0 else "odd",) + (() if row["active"] else ("inactive",)))
         self.result_count.configure(text=f"{len(self.visible_rows)} nhân viên")
+        show_empty(self.tree, not self.visible_rows, "Không có nhân viên phù hợp")
 
     def export_csv(self):
         export_records_csv(
@@ -2374,7 +2858,7 @@ class UsersTab(BaseTab):
             fields[key] = entry
         role_field = tk.Frame(frame, bg="white")
         role_field.grid(row=2, column=0, sticky="ew", padx=(0, 12), pady=(0, 12))
-        tk.Label(role_field, text="Vai trò", bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 5))
+        tk.Label(role_field, text="Vai trò", bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 5))
         role_map = {label: value for value, label in ROLE_LABELS.items()}
         role_var = tk.StringVar(value=ROLE_LABELS[user["role"]])
         ttk.Combobox(role_field, textvariable=role_var, values=list(role_map), state="readonly").pack(fill="x")
@@ -2382,7 +2866,7 @@ class UsersTab(BaseTab):
         active_box.grid(row=2, column=1, sticky="ew", padx=(12, 0), pady=(20, 12))
         active_var = tk.BooleanVar(value=user["active"])
         ttk.Checkbutton(active_box, text="Tài khoản đang hoạt động", variable=active_var).pack(anchor="w", pady=(8, 0))
-        message = tk.Label(frame, text="", bg="white", fg="#B42318", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=600)
+        message = tk.Label(frame, text="", bg="white", fg=C["danger"], font=("Segoe UI", 9), anchor="w", justify="left", wraplength=600)
         message.grid(row=3, column=0, columnspan=2, sticky="ew")
         frame.grid_rowconfigure(4, weight=1)
         actions = tk.Frame(frame, bg="white")
@@ -2426,13 +2910,13 @@ class UsersTab(BaseTab):
             fields[key] = entry
         role_field = tk.Frame(frame, bg="white")
         role_field.grid(row=3, column=0, sticky="ew", padx=(0, 12), pady=(0, 12))
-        tk.Label(role_field, text="Vai trò", bg="white", fg="#344054", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 5))
+        tk.Label(role_field, text="Vai trò", bg="white", fg=C["text2"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 5))
         role_map = {label: value for value, label in ROLE_LABELS.items()}
         role_var = tk.StringVar(value=ROLE_LABELS["host"])
         ttk.Combobox(role_field, textvariable=role_var, values=list(role_map), state="readonly").pack(fill="x")
         show_password_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(frame, text="Hiện mật khẩu", variable=show_password_var, command=lambda: [fields[key].configure(show="" if show_password_var.get() else "●") for key in ("password", "confirm_password")]).grid(row=3, column=1, sticky="w", padx=(12, 0), pady=(20, 12))
-        message = tk.Label(frame, text="", bg="white", fg="#B42318", font=("Segoe UI", 9), anchor="w", justify="left", wraplength=620)
+        message = tk.Label(frame, text="", bg="white", fg=C["danger"], font=("Segoe UI", 9), anchor="w", justify="left", wraplength=620)
         message.grid(row=4, column=0, columnspan=2, sticky="ew")
         frame.grid_rowconfigure(5, weight=1)
         actions = tk.Frame(frame, bg="white")
@@ -2479,7 +2963,7 @@ class KioskApp:
         self.root = root
         self.api = ApiClient()
         root.title("VisitFlow Kiosk")
-        root.configure(bg="#EEF3F8")
+        root.configure(bg=C["bg"])
         root.attributes("-fullscreen", True)
         root.bind("<Escape>", lambda _event: root.destroy())
         root.bind("<Control-Alt-q>", lambda _event: root.destroy())
@@ -2488,29 +2972,53 @@ class KioskApp:
             self.hosts = self.api.get("/api/kiosk/hosts")
         except ApiError as exc:
             messagebox.showerror("VisitFlow Kiosk", str(exc))
-        outer = tk.Frame(root, bg="#EEF3F8", padx=30, pady=24)
+        outer = tk.Frame(root, bg=C["bg"], padx=26, pady=16)
         outer.pack(fill="both", expand=True)
-        title = tk.Frame(outer, bg="#112A46", padx=22, pady=16)
-        title.pack(fill="x", pady=(0, 14))
-        tk.Label(title, text="V", bg="#E7EFFF", fg="#3159B7", font=("Segoe UI", 15, "bold"), width=3, height=2).pack(side="left", padx=(0, 12))
-        brand = tk.Frame(title, bg="#112A46")
-        brand.pack(side="left")
-        tk.Label(brand, text="VISITFLOW", bg="#112A46", fg="white", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        tk.Label(brand, text="ĐĂNG KÝ VÀ KIỂM SOÁT KHÁCH", bg="#112A46", fg="#B8C8D9", font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        tk.Label(title, text="Chào mừng quý khách", bg="#112A46", fg="white", font=("Segoe UI", 15, "bold")).pack(side="right")
-        self.tabs = ttk.Notebook(outer)
+        banner = tk.Canvas(outer, height=96, highlightthickness=0, bd=0, bg=C["bg"])
+        banner.pack(fill="x", pady=(0, 12))
+        clock_text = {"value": datetime.now().strftime("%H:%M")}
+
+        def render_banner(_event=None):
+            width, height = max(banner.winfo_width(), 400), 96
+            scene = gradient_image(width, height)
+            mask = round_image(width, height, 22, "white").getchannel("A")
+            base = Image.new("RGBA", (width, height), C["bg"])
+            base.paste(scene, (0, 0), mask)
+            base.alpha_composite(round_image(60, 60, 18, (255, 255, 255, 40)), (22, 18))
+            banner._scene = tk_image(base)
+            banner.delete("all")
+            banner.create_image(0, 0, image=banner._scene, anchor="nw")
+            draw_logo(banner, 30, 26, 44, tile=None, glyph="white", accent="#E4DEFF")
+            banner.create_text(100, 24, text="Chào mừng quý khách", fill="white", font=(FONT, 20, "bold"), anchor="nw")
+            banner.create_text(100, 60, text="Đăng ký cuộc hẹn hoặc quét mã QR để vào / ra tòa nhà", fill=C["on_navy"], font=(FONT, 11), anchor="nw")
+            banner.create_text(width - 34, 48, text=clock_text["value"], fill="white", font=(FONT, 26, "bold"), anchor="e", tags="clock")
+
+        banner.bind("<Configure>", render_banner)
+
+        def tick():
+            if banner.winfo_exists():
+                clock_text["value"] = datetime.now().strftime("%H:%M")
+                banner.itemconfigure("clock", text=clock_text["value"])
+                banner.after(15_000, tick)
+        tick()
+        style = ttk.Style(root)
+        style.configure("Kiosk.TNotebook", background=C["bg"], borderwidth=0, tabmargins=(0, 6, 0, 0))
+        style.configure("Kiosk.TNotebook.Tab", font=(FONT, 12, "bold"), padding=(26, 10))
+        style.map("Kiosk.TNotebook.Tab", padding=[("selected", (26, 10))])
+        self.tabs = ttk.Notebook(outer, style="Kiosk.TNotebook")
         self.tabs.pack(fill="both", expand=True)
         self.registration = KioskRegistrationTab(self.tabs, self.api)
+        self.registration.winfo_children()[0].pack_forget()  # the tab already names the page
+        self.registration.configure(padding=(24, 6, 24, 12))
         self.tabs.add(self.registration, text="Đăng ký cuộc hẹn")
         self.check_page = KioskCheckPage(self.tabs, self.api)
         self.tabs.add(self.check_page, text="Quét QR vào / ra")
-        tk.Label(outer, text="Nhấn Esc để đóng kiosk · Dữ liệu được lưu vào VisitFlow SQLite", bg="#EEF3F8", fg="#7B8798", font=("Segoe UI", 8)).pack(anchor="e", pady=(8, 0))
+        tk.Label(outer, text="VisitFlow Kiosk · Nhấn Esc để đóng", bg=C["bg"], fg=C["subtle"], font=(FONT, 8)).pack(anchor="e", pady=(8, 0))
 
 
 class KioskCheckPage(ttk.Frame):
     def __init__(self, parent, api):
-        super().__init__(parent, padding=24, style="Page.TFrame")
-        BaseTab.heading(self, "QR & Camera", "Chọn cách quét mã phù hợp với vị trí kiosk.")
+        super().__init__(parent, padding=(24, 18), style="Page.TFrame")
         self.access_panel = QRAccessPanel(self, api, kiosk=True)
         self.access_panel.pack(fill="both", expand=True)
 
@@ -2521,33 +3029,7 @@ def main():
     args = parser.parse_args()
     root = tk.Tk()
     try:
-        style = ttk.Style()
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure(".", font=("Segoe UI", 10))
-        style.configure("TFrame", background="#F3F6FA")
-        style.configure("Page.TFrame", background="#F3F6FA")
-        style.configure("TLabel", background="#F3F6FA", foreground="#34495E", font=("Segoe UI", 10))
-        style.configure("Title.TLabel", background="#F3F6FA", font=("Segoe UI", 21, "bold"), foreground="#102A43")
-        style.configure("Muted.TLabel", background="#F3F6FA", foreground="#718198", font=("Segoe UI", 9))
-        style.configure("TButton", font=("Segoe UI", 9, "bold"), padding=(13, 8), background="white", foreground="#24415E", borderwidth=1)
-        style.map("TButton", background=[("pressed", "#DCEAF8"), ("active", "#EAF3FF")], foreground=[("disabled", "#94A3B8")])
-        style.configure("Primary.TButton", background="#2878D0", foreground="white", borderwidth=0)
-        style.map("Primary.TButton", background=[("pressed", "#165FAE"), ("active", "#1F6FBE")], foreground=[("disabled", "#D5DFEA")])
-        style.configure("Quiet.TButton", background="#F3F6FA", foreground="#42566F", borderwidth=0, padding=(8, 6))
-        style.map("Quiet.TButton", background=[("pressed", "#DFE9F6"), ("active", "#EAF1FF")])
-        style.configure("Header.TButton", background="#193B58", foreground="white", borderwidth=0, padding=(12, 8))
-        style.map("Header.TButton", background=[("pressed", "#0C2034"), ("active", "#274C6B")])
-        style.configure("TEntry", padding=(10, 7), fieldbackground="white", foreground="#243B53", bordercolor="#D5DFE9")
-        style.configure("Search.TEntry", padding=(7, 3), fieldbackground="white", foreground="#243B53", bordercolor="white")
-        style.configure("TCombobox", padding=(9, 6), fieldbackground="white", foreground="#243B53", bordercolor="#D5DFE9")
-        style.configure("TCheckbutton", background="white", foreground="#34495E", font=("Segoe UI", 9))
-        style.configure("Treeview", rowheight=36, font=("Segoe UI", 9), background="white", fieldbackground="white", foreground="#34495E", bordercolor="#E2EAF2")
-        style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#EAF0F6", foreground="#40566D", padding=(9, 9), bordercolor="#E2EAF2")
-        style.map("Treeview", background=[("selected", "#2878D0")], foreground=[("selected", "white")])
-        style.configure("TNotebook", background="#F3F6FA", borderwidth=0, tabmargins=(0, 8, 0, 0))
-        style.configure("TNotebook.Tab", font=("Segoe UI", 9, "bold"), padding=(17, 10), background="#E8EEF5", foreground="#536579")
-        style.map("TNotebook.Tab", background=[("selected", "white"), ("active", "#DCEAF8")], foreground=[("selected", "#1767B1")])
+        apply_theme(root)
     except tk.TclError:
         pass
     if args.kiosk:

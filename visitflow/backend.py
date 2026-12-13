@@ -798,6 +798,23 @@ def approve_visit(visit_id: int, user: dict = Depends(require_roles("admin", "re
     return {"visit": visit_public(row), "qr_token": token, "qr_image_data_uri": make_qr_data_uri(token)}
 
 
+@app.post("/api/visits/{visit_id}/reissue-qr")
+def reissue_visit_qr(visit_id: int, user: dict = Depends(require_roles("admin", "receptionist", "host"))):
+    """Issue a fresh QR for an approved or checked-in visit; the previous code stops working."""
+    with db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        visit = require_visit_access(conn, visit_id, user)
+        if visit["status"] not in ("approved", "checked_in"):
+            raise HTTPException(status_code=409, detail="Chỉ mở lại được mã QR của lịch đã duyệt hoặc khách đang ở trong")
+        expires_at = datetime.fromisoformat(visit["scheduled_end"]) + timedelta(hours=2)
+        if visit["status"] == "approved" and expires_at <= utc_now():
+            raise HTTPException(status_code=409, detail="Lịch đã quá hạn cấp QR. Hãy tạo lịch mới.")
+        token = make_visit_token(conn, visit)
+        audit(conn, user["id"], "reissue_qr", "visit_request", visit_id)
+        row = conn.execute(visit_select() + " WHERE v.id=?", (visit_id,)).fetchone()
+    return {"visit": visit_public(row), "qr_token": token, "qr_image_data_uri": make_qr_data_uri(token), "reissued": True}
+
+
 @app.post("/api/visits/{visit_id}/reject")
 def reject_visit(visit_id: int, body: RejectBody, user: dict = Depends(require_roles("admin", "receptionist", "host"))):
     with db_conn() as conn:
