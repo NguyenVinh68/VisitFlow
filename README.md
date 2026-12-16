@@ -1,4 +1,4 @@
-# 🚪 VisitFlow – Quản lý khách ra vào
+# VisitFlow – Quản lý khách ra vào
 
 <p align="center">
   <strong>Đặt lịch hẹn · Cấp mã QR · Ghi nhận giờ vào ra</strong><br>
@@ -6,14 +6,14 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/Desktop-Windows-0078D4" alt="Desktop Windows">
-  <img src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white" alt="API FastAPI">
-  <img src="https://img.shields.io/badge/Database-SQLite-003B57?logo=sqlite&logoColor=white" alt="Database SQLite">
-  <img src="https://img.shields.io/badge/Auth-JWT-7A3E9D?logo=jsonwebtokens&logoColor=white" alt="Auth JWT">
+  <img src="https://img.shields.io/badge/API-FastAPI-009688" alt="API FastAPI">
+  <img src="https://img.shields.io/badge/Database-SQLite-003B57" alt="Database SQLite">
+  <img src="https://img.shields.io/badge/Auth-JWT-7A3E9D" alt="Auth JWT">
 </p>
 
-## 📖 Giới thiệu
+## Giới thiệu
 
 VisitFlow quản lý một lượt thăm từ khi khách đăng ký đến khi rời cơ sở. Lễ tân có thể tạo lịch trước hoặc tiếp nhận yêu cầu từ kiosk. Sau khi lịch được duyệt, khách dùng mã QR để ghi nhận giờ vào và giờ ra.
 
@@ -25,21 +25,21 @@ Màn hình nhân viên và kiosk gọi cùng một API nội bộ. Nhờ đó, c
 
 > Đây là bản demo trên một máy Windows. Dữ liệu khách, tài khoản và khóa ký phiên được tạo cục bộ khi sử dụng.
 
-## 🧭 Mục lục
+## Mục lục
 
-- [Tính năng](#-tính-năng)
-- [Luồng tiếp đón khách](#-luồng-tiếp-đón-khách)
-- [Giao diện](#-giao-diện)
-- [Công nghệ](#-công-nghệ)
-- [Cấu trúc thư mục](#-cấu-trúc-thư-mục)
-- [Cài đặt và chạy](#-cài-đặt-và-chạy)
-- [Vai trò và quyền truy cập](#-vai-trò-và-quyền-truy-cập)
-- [Cấu hình và an toàn](#-cấu-hình-và-an-toàn)
-- [API nội bộ](#-api-nội-bộ)
-- [Giới hạn hiện tại](#-giới-hạn-hiện-tại)
-- [Tác giả](#-tác-giả)
+- [Tính năng](#tính-năng)
+- [Luồng tiếp đón khách](#luồng-tiếp-đón-khách)
+- [Giao diện](#giao-diện)
+- [Công nghệ](#công-nghệ)
+- [Cấu trúc thư mục](#cấu-trúc-thư-mục)
+- [Cài đặt và chạy](#cài-đặt-và-chạy)
+- [Vai trò và quyền truy cập](#vai-trò-và-quyền-truy-cập)
+- [Cấu hình và an toàn](#cấu-hình-và-an-toàn)
+- [API nội bộ](#api-nội-bộ)
+- [Giới hạn hiện tại](#giới-hạn-hiện-tại)
+- [Tác giả](#tác-giả)
 
-## ✨ Tính năng
+## Tính năng
 
 | Khu vực | Chức năng |
 | --- | --- |
@@ -53,7 +53,7 @@ Màn hình nhân viên và kiosk gọi cùng một API nội bộ. Nhờ đó, c
 | Quản trị | Quản lý tài khoản và vai trò. Giới hạn tính năng theo quyền. |
 | Xuất dữ liệu | Xuất CSV UTF-8 từ dashboard, lịch hẹn, khách, nhân viên và lịch sử. |
 
-### 🔄 Luồng tiếp đón khách
+### Luồng tiếp đón khách
 
 1. Khách đăng ký tại kiosk hoặc nhân viên tạo lịch với cơ sở, người chủ trì và giờ hẹn.
 2. Người có quyền xem yêu cầu, duyệt lịch và cấp QR cho lượt thăm.
@@ -63,7 +63,7 @@ Màn hình nhân viên và kiosk gọi cùng một API nội bộ. Nhờ đó, c
 
 **Khi khách mất mã** · Chọn lượt đã duyệt hoặc đang ở trong cơ sở, sau đó bấm **Mở lại QR**. Ứng dụng phát hành mã mới và vô hiệu hóa mã cũ ngay lập tức.
 
-## 🎨 Giao diện
+## Giao diện
 
 | Đăng nhập | Lịch hẹn |
 | --- | --- |
@@ -78,7 +78,7 @@ Màn hình nhân viên và kiosk gọi cùng một API nội bộ. Nhờ đó, c
 
 <sub>Ảnh chụp dùng dữ liệu mẫu.</sub>
 
-## 🧰 Công nghệ
+## Công nghệ
 
 | Thành phần | Công nghệ |
 | --- | --- |
@@ -88,7 +88,7 @@ Màn hình nhân viên và kiosk gọi cùng một API nội bộ. Nhờ đó, c
 | Xác thực | JWT và phân quyền theo vai trò |
 | QR | QR Code PNG, OpenCV cho webcam, đầu đọc USB dạng bàn phím |
 
-## 🗂 Cấu trúc thư mục
+## Cấu trúc thư mục
 
 ~~~text
 VisitFlow/
@@ -104,7 +104,7 @@ VisitFlow/
 └── README.md
 ~~~
 
-## 🚀 Cài đặt và chạy
+## Cài đặt và chạy
 
 ### Yêu cầu
 
@@ -132,9 +132,9 @@ Chạy lệnh sau trong cửa sổ PowerShell thứ hai, tại cùng thư mục.
 
 Trong **Check-in / Check-out**, chọn **QR thủ công / đầu đọc**, dán mã dự phòng hoặc dùng đầu đọc USB, rồi xác nhận thao tác vào hoặc ra.
 
-Vào **Check-in / Check-out** → **Camera trực tiếp**, chọn check-in hoặc check-out ở cột thao tác bên trái. Hình webcam hiển thị ngay trong khung của ứng dụng. Chọn **Dừng quét** để tắt camera. Nếu camera không mở, kiểm tra quyền camera trong Windows và đóng ứng dụng khác đang sử dụng webcam.
+Vào **Check-in / Check-out**, mở **Camera trực tiếp** rồi chọn check-in hoặc check-out ở cột thao tác bên trái. Hình webcam hiển thị ngay trong khung của ứng dụng. Chọn **Dừng quét** để tắt camera. Nếu camera không mở, kiểm tra quyền camera trong Windows và đóng ứng dụng khác đang sử dụng webcam.
 
-## 🔐 Vai trò và quyền truy cập
+## Vai trò và quyền truy cập
 
 | Vai trò | Quyền chính |
 | --- | --- |
@@ -145,7 +145,7 @@ Vào **Check-in / Check-out** → **Camera trực tiếp**, chọn check-in ho�
 
 Tài khoản nhân viên dùng JWT với thời hạn 8 giờ. Kiosk có nhóm API riêng cho khách.
 
-## ⚙ Cấu hình và an toàn
+## Cấu hình và an toàn
 
 VisitFlow tạo `data/visitflow.sqlite3` và `data/jwt.secret` khi chạy lần đầu. Lược đồ và khóa ngoại được mô tả trong [`visitflow/schema.sql`](visitflow/schema.sql). Các lần nâng cấp schema giữ lại dữ liệu hiện có. SQLite dùng WAL khi API và giao diện cùng truy cập.
 
@@ -165,7 +165,7 @@ Có thể đặt `VISITFLOW_DB` để đổi đường dẫn CSDL hoặc `VISITF
 
 Giữ tệp SQLite, khóa ký, bản xuất CSV và ảnh QR ngoài kho mã nguồn. Dùng thông tin giả khi trình diễn.
 
-## 📡 API nội bộ
+## API nội bộ
 
 API không bật trang tài liệu web công khai. Các tuyến chính nằm dưới `/api`.
 
@@ -194,7 +194,7 @@ python -m uvicorn visitflow.backend:app --host 127.0.0.1 --port 8765
 
 Trong cửa sổ PowerShell khác, chạy `.\.venv\Scripts\python.exe -m visitflow.desktop` từ thư mục gốc.
 
-## 🧩 Giới hạn hiện tại
+## Giới hạn hiện tại
 
 - Bản demo được thiết kế cho một máy chạy API và SQLite cục bộ. Không đặt tệp CSDL trên thư mục mạng.
 - API chỉ nên giữ ở `127.0.0.1`. Để dùng qua mạng cần TLS, reverse proxy, firewall/allowlist và rà soát riêng các tuyến kiosk.
@@ -202,7 +202,7 @@ Trong cửa sổ PowerShell khác, chạy `.\.venv\Scripts\python.exe -m visitfl
 - Chưa có bộ kiểm thử tự động cho toàn bộ luồng nghiệp vụ.
 - Ứng dụng chưa bật DPI awareness. Khi Windows đặt Scale trên 100%, chữ có thể hơi mờ.
 
-## 👤 Tác giả
+## Tác giả
 
 **Nguyễn Quang Vinh** · [GitHub](https://github.com/NguyenVinh68)
 
